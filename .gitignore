@@ -1,0 +1,21 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Local editor/system files
+.DS_Store
+.vscode/
+.idea/
+.env
+.env.*
+
+# Claude local settings
+.claude/settings.local.json
+
+# Private ledger and backup data
+database/*
+!database/.gitkeep
