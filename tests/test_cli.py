@@ -35,6 +35,7 @@ HELP_ROUTES = [
     ["summary"],
     ["import"],
     ["export"],
+    ["convert"],
     ["backup"],
     ["recurring"],
     ["recurring", "add"],

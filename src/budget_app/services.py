@@ -32,6 +32,7 @@ from budget_app.models import (
 )
 from budget_app.storage import Ledger, StorageFormat, open_ledger
 from budget_app.storage.backup import create_backup
+from budget_app.storage.convert import ConversionResult, convert_ledger
 from budget_app.validation import (
     build_budget,
     build_category,
@@ -361,6 +362,24 @@ class BudgetService:
         )
         criteria = build_criteria(date_from=date_from, date_to=date_to)
         return interchange.write_export(target, self.search(criteria))
+
+    # -- format conversion ----------------------------------------------
+
+    def convert(
+        self,
+        target_format: StorageFormat | str,
+        *,
+        overwrite: bool = False,
+        now: datetime.datetime | None = None,
+    ) -> ConversionResult:
+        """Copy the whole ledger into the other storage format.
+
+        IDs are preserved. The target ledger must be empty unless
+        ``overwrite`` is set; then it is backed up before replacement.
+        """
+        return convert_ledger(
+            self._ledger, target_format, overwrite=overwrite, now=now
+        )
 
     # -- bonus: backup ---------------------------------------------------
 

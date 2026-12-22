@@ -352,6 +352,23 @@ def handle_export(service: BudgetService, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def handle_convert(service: BudgetService, args: argparse.Namespace) -> int:
+    """Copy the active ledger into the other storage format."""
+    result = service.convert(args.target, overwrite=args.overwrite)
+    print(
+        f"Converted {result.source_format.value} ledger to "
+        f"{result.target_format.value}: "
+        f"transactions={result.transactions} "
+        f"categories={result.categories} budgets={result.budgets} "
+        f"recurring={result.recurring}"
+    )
+    print(f"  Target: {result.target_directory}")
+    if result.backup is not None:
+        print(f"  Previous {result.target_format.value} ledger backed up "
+              f"to: {result.backup}")
+    return EXIT_OK
+
+
 def handle_backup(service: BudgetService, args: argparse.Namespace) -> int:
     """Create a timestamped snapshot of the active backend."""
     target = service.backup()
@@ -608,6 +625,28 @@ def build_parser() -> BudgetArgumentParser:
     export.add_argument("--to", dest="date_to", type=DATE,
                         metavar="DATE", help="last date (inclusive)")
     export.set_defaults(handler=handle_export, precheck=check_export)
+
+    convert = commands.add_parser(
+        "convert",
+        help="copy the active ledger into the other storage format",
+        description="Copy every transaction, category, budget and "
+        "recurring rule of the --format ledger into the --to ledger in "
+        "the same DATA_DIR, keeping IDs. The target must be empty unless "
+        "--overwrite is given, which backs it up first.",
+    )
+    convert.add_argument(
+        "--to",
+        dest="target",
+        required=True,
+        choices=[item.value for item in StorageFormat],
+        help="target storage format",
+    )
+    convert.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace a non-empty target ledger after backing it up",
+    )
+    convert.set_defaults(handler=handle_convert)
 
     commands.add_parser(
         "backup",

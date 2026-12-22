@@ -11,10 +11,10 @@ B2-1 미션 **"나만의 용돈 기입장 프로그램 만들기"** 의 구현�
 | 구분 | 내용 |
 | --- | --- |
 | 필수 기능 | 거래 대화형 추가, 최신순 목록, 조건 검색, 수정·삭제, 카테고리 관리, 월 예산, 월 요약(상위 N 카테고리, 예산 초과 경고), CSV import/export |
-| 저장 | 거래·카테고리·예산을 각각 별도 파일로 영구 저장. JSONL과 CSV 두 저장 방식 지원 |
+| 저장 | 거래·카테고리·예산을 각각 별도 파일로 영구 저장. JSONL과 CSV 두 저장 방식 지원, `convert`로 형식 간 변환 |
 | 기술 조건 | Python 3.10+, 표준 라이브러리만 사용, dataclass, 타입 힌트, `yield` 기반 스트리밍, 공통 관심사용 데코레이터, 모든 명령 `--help` |
 | 보너스 | 타임스탬프 백업, 월 반복 거래, 정렬 표 출력, 원자적 저장 |
-| 검증 | unittest 245개, 실제 CLI를 실행하는 데모 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
+| 검증 | unittest 268개, 실제 CLI를 실행하는 데모 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
 
 ## 목차
 
@@ -145,6 +145,7 @@ positional arguments:
     summary             monthly income, expense, balance and budget
     import              import transactions from an interchange CSV
     export              export transactions to an interchange CSV
+    convert             copy the active ledger into the other storage format
     backup              snapshot the active ledger (bonus)
     recurring           monthly recurring transactions (bonus)
     category            manage categories
@@ -167,6 +168,7 @@ positional arguments:
 | `import --from PATH` | CSV 가져오기 (전체 성공 또는 전체 취소) |
 | `export --out PATH --month YYYY-MM` | 월별 CSV 내보내기 |
 | `export --out PATH --from DATE --to DATE` | 기간별 CSV 내보내기 |
+| `convert --to jsonl\|csv [--overwrite]` | 현재 장부 전체를 다른 저장 형식으로 변환 (ID 유지) |
 | `backup` | (보너스) 현재 저장 방식의 데이터 스냅샷 생성 |
 | `recurring add` / `recurring list` | (보너스) 월 반복 규칙 대화형 등록 / 조회 |
 | `recurring remove --id ID` | (보너스) 반복 규칙 삭제 (이미 생성된 거래는 유지) |
@@ -222,6 +224,7 @@ src/budget_app/
 │   ├── jsonl_format.py  #   JsonlFormat: JSONL 읽기/쓰기
 │   ├── csv_format.py    #   CsvFormat: CSV 읽기/쓰기
 │   ├── atomic.py        #   atomic_write: 임시 파일 + os.replace
+│   ├── convert.py       #   convert_ledger: JSONL ↔ CSV 장부 변환
 │   └── backup.py        #   create_backup (보너스)
 ├── services.py          # [서비스] BudgetService 유스케이스
 ├── interchange.py       # [서비스] 교환용 CSV import/export
@@ -299,6 +302,7 @@ classDiagram
 | `RecordFormat` → `JsonlFormat`, `CsvFormat` | 한 줄/한 행을 읽고 쓰는 직렬화만 담당 |
 | `schema.py` | 파일별 필드 순서와 `encode_*`/`decode_*` 변환 |
 | `atomic_write` | 같은 디렉토리 임시 파일에 쓰고 `fsync` 후 `os.replace`로 교체 |
+| `convert_ledger()` | 한 장부의 모든 레코드를 다른 형식의 장부로 복사 (스테이징 → 검증 → 교체) |
 | `Ledger`, `open_ledger()` | 한 저장 방식의 저장소 4개를 묶은 단위. `--format`에 따라 형식 선택 |
 
 #### 서비스 — "무엇을 하는가"
@@ -314,6 +318,7 @@ classDiagram
 | `add_category`, `list_categories`, `remove_category` | 카테고리 관리, 참조 무결성 |
 | `set_budget`, `get_budget`, `monthly_summary` | 예산과 월 요약 |
 | `import_csv`, `export_csv` | 교환용 CSV (`interchange.py` 사용) |
+| `convert` | 저장 형식 변환 (`storage/convert.py` 사용) |
 | `backup`, `add_recurring`, `generate_recurring` 등 | 보너스 기능 |
 
 #### CLI — "사용자와 어떻게 상호작용하는가"
@@ -365,8 +370,9 @@ main(argv)
 
 - 첫 명령 실행 시 선택한 저장 방식의 파일만 생성하며, 기존 파일은 덮어쓰지
   않음
-- 두 저장 방식은 **서로 독립된 장부**. 형식을 바꿔도 데이터를 변환하지
-  않으며, 장부 간 이동은 `export` → `import`로 수행
+- 두 저장 방식은 **서로 독립된 장부**. `--format`만 바꾸면 다른 장부를 열 뿐
+  데이터를 자동 변환하지 않으며, 장부 전체를 옮기려면 `convert` 명령을 사용
+  ([저장 형식 변환](#저장-형식-변환-jsonl--csv))
 - 거래는 (날짜, ID) **내림차순**으로 저장 ([10장](#10-대용량-파일-스트리밍-처리))
 - 손상되었거나 정렬이 깨진 파일은 빈 장부로 취급하지 않고, 파일 경로와 줄
   번호를 포함한 오류로 보고
@@ -608,6 +614,83 @@ error: Import rejected: 2 invalid row(s) in bad.csv; nothing was imported.
   line 2: Invalid type: 'spend'.
   line 3: Invalid date: '2026-02-30' does not exist.
 hint: Fix the listed rows (register missing categories with 'category add') and import the file again.
+```
+
+### 저장 형식 변환 (JSONL ↔ CSV)
+
+**기능 설명**
+
+- `convert --to jsonl|csv`는 `--format`으로 선택한 장부(원본)의 **모든 레코드**
+  (거래·카테고리·예산·반복 규칙)를 같은 데이터 디렉토리의 다른 형식 장부(대상)로
+  복사
+- **ID를 그대로 유지**. 따라서 거래 ID, 정렬 순서, 반복 거래의 중복 방지(`uuid5`
+  ID)가 변환 후에도 유지됨. 새 ID를 부여하고 거래만 옮기는 `import`와의 차이
+- 원본은 읽기만 하며 변경하지 않음. 변환 결과를 다시 반대로 변환하면 원본과
+  **바이트 단위로 동일**
+- 대상 장부에 데이터가 있으면 기본적으로 거부. `--overwrite`를 지정하면 대상
+  장부를 먼저 백업(`backups/<format>/…`)한 뒤 교체
+- 처리 순서: ① 원본을 스트리밍으로 읽으며 데이터 디렉토리 안의 임시 스테이징
+  디렉토리에 대상 형식으로 기록 → ② 스테이징 장부를 같은 검증 규칙으로 다시
+  읽어 레코드 수 확인 → ③ (`--overwrite`인 경우) 대상 백업 → ④ `os.replace`로
+  대상 파일 교체. ①–③에서 실패하면 대상은 전혀 변경되지 않음
+- 원본이 손상된 경우 변환을 중단하고 오류(exit 1) 보고
+
+| 구분 | `convert` | `export` → `import` |
+| --- | --- | --- |
+| 대상 | 같은 데이터 디렉토리의 다른 형식 장부 | 임의의 교환용 CSV 파일 |
+| 범위 | 거래·카테고리·예산·반복 규칙 전체 | 거래만 (기간 지정) |
+| ID | 유지 | 가져올 때 새로 부여 |
+| 카테고리 | 함께 복사 | 대상 장부에 먼저 등록 필요 |
+| 대상에 기존 데이터 | 거부 (`--overwrite` 시 백업 후 교체) | 기존 거래에 추가 |
+
+**실행 예시**
+
+```bash
+$ python -m budget_app list                                    # 원본: JSONL
+ID                                    Date        Type     Category     Amount  Memo         Tags
+------------------------------------  ----------  -------  --------  ---------  -----------  ----------
+1cd622ed-e1cb-456e-b428-fcc1b460993f  2026-12-10  expense  교통         38,000  택시 (심야)  transport
+53c384ea-ab79-4e04-84d2-ec00df3ee09f  2026-12-05  expense  식비         15,000  점심 김밥    meal,lunch
+07901b21-29d0-4130-94f9-db3719fc2975  2026-12-01  income   월급      3,000,000  12월 급여    salary
+3 transaction(s) shown, latest first.
+
+$ python -m budget_app convert --to csv                        # JSONL → CSV
+Converted jsonl ledger to csv: transactions=3 categories=3 budgets=1 recurring=0
+  Target: /…/database/csv
+
+$ python -m budget_app --format csv list                       # 같은 ID로 조회
+ID                                    Date        Type     Category     Amount  Memo         Tags
+------------------------------------  ----------  -------  --------  ---------  -----------  ----------
+1cd622ed-e1cb-456e-b428-fcc1b460993f  2026-12-10  expense  교통         38,000  택시 (심야)  transport
+53c384ea-ab79-4e04-84d2-ec00df3ee09f  2026-12-05  expense  식비         15,000  점심 김밥    meal,lunch
+07901b21-29d0-4130-94f9-db3719fc2975  2026-12-01  income   월급      3,000,000  12월 급여    salary
+3 transaction(s) shown, latest first.
+
+$ head -3 database/csv/transactions.csv
+id,date,type,category,amount,memo,tags
+1cd622ed-e1cb-456e-b428-fcc1b460993f,2026-12-10,expense,교통,38000,택시 (심야),transport
+53c384ea-ab79-4e04-84d2-ec00df3ee09f,2026-12-05,expense,식비,15000,점심 김밥,"meal,lunch"
+```
+
+대상에 데이터가 있거나 원본과 대상 형식이 같으면 거부한다.
+
+```bash
+$ python -m budget_app convert --to csv
+error: The csv ledger in /…/database/csv already contains data.
+hint: Pass --overwrite to replace it (a backup is created first), or use another --data-dir.
+
+$ python -m budget_app convert --to jsonl
+error: The ledger is already stored as jsonl.
+hint: Choose the other format with --to, or select the source with --format.
+```
+
+`--overwrite`는 대상 장부를 백업한 뒤 교체한다 (CSV → JSONL).
+
+```bash
+$ python -m budget_app --format csv convert --to jsonl --overwrite
+Converted csv ledger to jsonl: transactions=3 categories=3 budgets=1 recurring=0
+  Target: /…/database/jsonl
+  Previous jsonl ledger backed up to: /…/database/backups/jsonl/20261222-195750-629930
 ```
 
 ### 보너스 기능
@@ -870,7 +953,7 @@ BudgetAppError (message, hint, exit_code)
 | 대화형 입력 오류 | 잘못된 유형·미등록 카테고리·음수 금액 → **다시 입력받음** (종료하지 않음) | — |
 | 입력 중단 | 입력 도중 EOF → 저장하지 않음 | 2 |
 | 없는 대상 | 없는 거래 ID 수정·삭제 | 2 |
-| 충돌 | 카테고리 중복 등록, 사용 중인 카테고리 삭제, 이미 있는 파일로 내보내기 | 2 |
+| 충돌 | 카테고리 중복 등록, 사용 중인 카테고리 삭제, 이미 있는 파일로 내보내기, 데이터가 있는 장부로 변환 | 2 |
 | CSV 가져오기 거부 | 잘못된 행 목록(줄 번호) 출력, 전체 취소 | 2 |
 | 저장소 오류 | 깨진 JSON 줄, CSV 헤더 불일치, 정렬이 깨진 파일, 권한 없음 | 1 |
 | 사용자 중단 | Ctrl-C → 저장하지 않음 | 130 |
@@ -1062,7 +1145,7 @@ def prompt(label: str, parse: Callable[[str], T],
 ## 11. 검증과 데모
 
 ```bash
-python3 scripts/check.py                    # 정적 검사 + 전체 테스트 (245개)
+python3 scripts/check.py                    # 정적 검사 + 전체 테스트 (268개)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 

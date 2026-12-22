@@ -31,6 +31,7 @@ independent ledger. Do not silently read the other ledger.
 | `import --from PATH` | Validate CSV and atomically register rows with fresh IDs; print imported/skipped counts |
 | `export --out PATH --month YYYY-MM` | Export one month as interchange CSV; print count |
 | `export --out PATH --from DATE --to DATE` | Alternative: require both inclusive bounds. Reject mixing month and range |
+| `convert --to jsonl\|csv [--overwrite]` | Extension: copy every record of the `--format` ledger into the other format in the same data dir, preserving IDs; refuse a non-empty target unless `--overwrite` (backs it up first); print counts |
 | `backup` | Bonus: timestamped snapshot of active backend; print path |
 | `recurring add` | Bonus: interactive rule (type, category, amount, day 1–31, memo, tags); print rule ID |
 | `recurring list` | Bonus: list registered rules |

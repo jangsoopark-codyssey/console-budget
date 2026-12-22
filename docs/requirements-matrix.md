@@ -30,6 +30,18 @@ install defaults to `~/.budget_app/database`; a checkout or editable
 install keeps `<repo>/database`. Tests: `test_cli.HelpTests` (usage name,
 `--version`) and `test_storage.DefaultPathTests`.
 
+Extension — ledger format conversion (2026-12-22, branch
+`feature/ledger-convert`, requested by the user): `convert --to jsonl|csv
+[--overwrite]` copies every transaction, category, budget and recurring
+rule of the `--format` ledger into the other format in the same data
+directory, preserving IDs. It stages and re-validates before replacing,
+refuses a non-empty target unless `--overwrite` (which backs the target
+up first), and rejects same-format conversion. A JSONL→CSV→JSONL round
+trip is byte-identical. Tests: `tests/test_convert.py` (both directions,
+including refusal, overwrite with backup, corrupt source, failure before
+and during publish, recurring idempotency, CLI flow) and the help route
+in `test_cli.HelpTests`.
+
 ## Mandatory requirements
 
 | ID | Acceptance criterion | Status / evidence |
