@@ -1,6 +1,7 @@
 """Ledger conversion between the JSONL and CSV storage formats."""
 
 import datetime
+import os
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -14,6 +15,9 @@ from budget_app.storage import StorageFormat, convert, open_ledger
 from tests.test_cli import run_cli
 
 NOW = datetime.datetime(2026, 12, 22, 9, 30, 0, 123456)
+NO_POSIX_PERMISSIONS = os.name == "nt" or (
+    hasattr(os, "geteuid") and os.geteuid() == 0
+)
 
 
 class ConvertContract:
@@ -152,6 +156,23 @@ class ConvertContract:
             before,
         )
         self.assertEqual(self.contents(target), self.contents(self.source))
+
+    @unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+    def test_read_only_target_is_refused_before_any_work(self) -> None:
+        self.populate()
+        target = open_ledger(self.base, self.TARGET)
+        target.initialize()
+        BudgetService(target).add_category("기존")
+        for path in target.paths:
+            os.chmod(path, 0o444)
+            self.addCleanup(os.chmod, path, 0o600)
+        before = self.snapshot(target)
+        with self.assertRaises(StorageError) as caught:
+            self.service.convert(self.TARGET, overwrite=True, now=NOW)
+        self.assertIn("write permission is denied", caught.exception.message)
+        self.assertEqual(self.snapshot(target), before)
+        self.assertFalse((self.base / "backups").exists())
+        self.no_staging_left()
 
     def test_same_format_rejected(self) -> None:
         with self.assertRaises(ValidationError):

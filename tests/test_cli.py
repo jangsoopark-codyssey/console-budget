@@ -20,6 +20,9 @@ from budget_app import cli
 from budget_app.storage import open_ledger
 
 ROOT = Path(__file__).resolve().parents[1]
+NO_POSIX_PERMISSIONS = os.name == "nt" or (
+    hasattr(os, "geteuid") and os.geteuid() == 0
+)
 SRC = ROOT / "src"
 
 HELP_ROUTES = [
@@ -539,6 +542,49 @@ class InProcessTests(unittest.TestCase):
             self.main("list")
         default.assert_not_called()
 
+
+
+@unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+class ReadOnlyLedgerCliTests(unittest.TestCase):
+    def test_writes_are_refused_and_reads_still_work(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            base = ["--data-dir", str(data)]
+            run_cli([*base, "category", "add"], stdin="식비\n")
+            run_cli([*base, "add"],
+                    stdin="2026-12-05\nexpense\n식비\n15000\n점심\n\n")
+            ledger_dir = data / "jsonl"
+            tx_path = ledger_dir / "transactions.jsonl"
+            before = tx_path.read_bytes()
+            os.chmod(tx_path, 0o444)
+            try:
+                added = run_cli(
+                    [*base, "add"],
+                    stdin="2026-12-24\nexpense\n식비\n9000\n케이크\n\n")
+                self.assertEqual(added.returncode, 1)
+                self.assertIn("write permission is denied for the file",
+                              added.stderr)
+                self.assertIn("hint:", added.stderr)
+                self.assertNotIn("Traceback", added.stderr)
+                listed = run_cli([*base, "list"])
+                self.assertEqual(listed.returncode, 0, listed.stderr)
+                self.assertIn("1 transaction(s) shown", listed.stdout)
+            finally:
+                os.chmod(tx_path, 0o600)
+            self.assertEqual(tx_path.read_bytes(), before)
+            os.chmod(ledger_dir, 0o555)
+            try:
+                refused = run_cli([*base, "category", "add"],
+                                  stdin="교통\n")
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn("denied for the directory", refused.stderr)
+            finally:
+                os.chmod(ledger_dir, 0o755)
+            self.assertEqual(
+                sorted(p.name for p in ledger_dir.iterdir()),
+                ["budgets.jsonl", "categories.jsonl", "recurring.jsonl",
+                 "transactions.jsonl"],
+            )
 
 if __name__ == "__main__":
     unittest.main()

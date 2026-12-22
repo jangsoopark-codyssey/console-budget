@@ -8,6 +8,7 @@ TemporaryDirectory and never touches the repository's database/.
 import datetime
 import itertools
 import inspect
+import os
 from pathlib import Path
 import random
 import tempfile
@@ -40,6 +41,9 @@ from budget_app.validation import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+NO_POSIX_PERMISSIONS = os.name == "nt" or (
+    hasattr(os, "geteuid") and os.geteuid() == 0
+)
 
 
 def make_tx(
@@ -267,6 +271,40 @@ class StorageContract:
                 with self.assertRaises(StorageError):
                     action()
         self.assert_unchanged(before)
+
+    @unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+    def test_read_only_files_refuse_writes_but_allow_reads(self) -> None:
+        self.ledger.transactions.add(make_tx("a", "2026-12-01"))
+        before = self.snapshot()
+        for path in self.ledger.paths:
+            os.chmod(path, 0o444)
+            self.addCleanup(os.chmod, path, 0o600)
+        for action in (
+            lambda: self.ledger.transactions.add(make_tx("b", "2026-12-02")),
+            lambda: self.ledger.transactions.replace(
+                make_tx("a", "2026-12-03")),
+            lambda: self.ledger.transactions.delete("a"),
+            lambda: self.ledger.categories.add(build_category("x")),
+            lambda: self.ledger.budgets.set(build_budget("2026-12", 1)),
+        ):
+            with self.assertRaises(StorageError) as caught:
+                action()
+            self.assertIn("write permission is denied",
+                          caught.exception.message)
+        self.assert_unchanged(before)
+        self.assertEqual(self.ids(), ["a"])
+
+    @unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+    def test_read_only_directory_refuses_writes(self) -> None:
+        self.ledger.transactions.add(make_tx("a", "2026-12-01"))
+        before = self.snapshot()
+        os.chmod(self.ledger.directory, 0o555)
+        self.addCleanup(os.chmod, self.ledger.directory, 0o755)
+        with self.assertRaises(StorageError) as caught:
+            self.ledger.transactions.add(make_tx("b", "2026-12-02"))
+        self.assertIn("denied for the directory", caught.exception.message)
+        self.assert_unchanged(before)
+        self.assertEqual(self.ids(), ["a"])
 
     # -- streaming and corruption ---------------------------------------
 

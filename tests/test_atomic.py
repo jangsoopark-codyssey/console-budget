@@ -12,6 +12,10 @@ from budget_app.errors import StorageError
 from budget_app.storage import atomic
 from budget_app.storage.atomic import atomic_write
 
+NO_POSIX_PERMISSIONS = os.name == "nt" or (
+    hasattr(os, "geteuid") and os.geteuid() == 0
+)
+
 
 class AtomicWriteTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -66,6 +70,39 @@ class AtomicWriteTests(unittest.TestCase):
         with self.assertRaises(StorageError):
             atomic_write(self.root / "missing" / "f.txt",
                          lambda h: h.write("x"))
+
+    @unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+    def test_read_only_file_is_refused(self) -> None:
+        os.chmod(self.target, 0o444)
+        self.addCleanup(os.chmod, self.target, 0o644)
+        with self.assertRaises(StorageError) as caught:
+            atomic_write(self.target, lambda h: h.write("x"))
+        self.assertIn("write permission is denied for the file",
+                      caught.exception.message)
+        self.assertIn("unchanged", caught.exception.hint)
+        self.assert_untouched()
+
+    @unittest.skipIf(NO_POSIX_PERMISSIONS, "POSIX bits as non-root")
+    def test_read_only_directory_is_refused(self) -> None:
+        os.chmod(self.root, 0o555)
+        self.addCleanup(os.chmod, self.root, 0o755)
+        for target in (self.target, self.root / "new.txt"):
+            with self.subTest(target=target.name):
+                with self.assertRaises(StorageError) as caught:
+                    atomic_write(target, lambda h: h.write("x"))
+                self.assertIn("denied for the directory",
+                              caught.exception.message)
+        self.assert_untouched()
+
+    def test_writer_is_not_called_when_refused(self) -> None:
+        calls: list[str] = []
+        # Everything exists, nothing is writable.
+        with mock.patch.object(atomic.os, "access",
+                               side_effect=lambda _p, m: m == os.F_OK):
+            with self.assertRaises(StorageError):
+                atomic_write(self.target, lambda h: calls.append("x"))
+        self.assertEqual(calls, [])
+        self.assert_untouched()
 
     @unittest.skipIf(os.name == "nt", "POSIX permission bits")
     def test_preserves_permission_bits(self) -> None:

@@ -25,6 +25,7 @@ from typing import TypeVar
 from budget_app.errors import ConflictError, StorageError, ValidationError
 from budget_app.models import Transaction
 from budget_app.storage import Ledger, StorageFormat, open_ledger
+from budget_app.storage.atomic import check_writable
 from budget_app.storage.backup import create_backup
 
 T = TypeVar("T")
@@ -122,6 +123,8 @@ def convert_ledger(
             "Pass --overwrite to replace it (a backup is created first), "
             "or use another --data-dir.",
         )
+    for path in target.paths:
+        check_writable(path)
     try:
         staging_root = Path(
             tempfile.mkdtemp(prefix=".convert-", dir=base)

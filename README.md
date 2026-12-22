@@ -14,7 +14,7 @@ B2-1 미션 **"나만의 용돈 기입장 프로그램 만들기"** 의 구현�
 | 저장 | 거래·카테고리·예산을 각각 별도 파일로 영구 저장. JSONL과 CSV 두 저장 방식 지원, `convert`로 형식 간 변환 |
 | 기술 조건 | Python 3.10+, 표준 라이브러리만 사용, dataclass, 타입 힌트, `yield` 기반 스트리밍, 공통 관심사용 데코레이터, 모든 명령 `--help` |
 | 보너스 | 타임스탬프 백업, 월 반복 거래, 정렬 표 출력, 원자적 저장 |
-| 검증 | unittest 268개, 실제 CLI를 실행하는 데모 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
+| 검증 | unittest 278개, 실제 CLI를 실행하는 데모 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
 
 ## 목차
 
@@ -844,6 +844,9 @@ c0aa7ba8-4bb8-490e-bc19-82cd82794fc0  2026-12-20  expense  식비       32,000  
 모든 저장은 `storage/atomic.py`의 `atomic_write()`를 거치며, 다음 순서로
 수행한다 (아래 코드는 요약).
 
+0. **쓰기 권한 사전 검사** (`check_writable()`): 대상 파일이 읽기 전용이거나
+   잠겨 있으면, 또는 디렉토리에 쓰기 권한이 없으면 아무것도 기록하지 않고
+   `StorageError`로 거부. 아직 없는 파일(최초 저장)은 검사 대상이 아님
 1. 대상 파일과 **같은 디렉토리**에 임시 파일 생성 (`tempfile.mkstemp`,
    `.transactions.jsonl.XXXX.tmp`). 같은 파일 시스템이어야 다음 단계의 교체가
    원자적으로 동작
@@ -856,6 +859,7 @@ c0aa7ba8-4bb8-490e-bc19-82cd82794fc0  2026-12-20  expense  식비       32,000  
    파일은 손대지 않은 상태로 유지
 
 ```python
+check_writable(path)                                      # 0. 권한 사전 검사
 fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
                                  dir=path.parent)        # 1. 같은 디렉토리
 try:
@@ -872,57 +876,210 @@ finally:
 ```
 
 - 적용 범위: 거래·카테고리·예산·반복 규칙의 모든 쓰기, 장부 초기화, CSV
-  내보내기 파일 생성, CSV 가져오기(검증 후 한 번의 병합 쓰기). 백업은
-  디렉토리 단위로 같은 원리(스테이징 후 이름 변경)를 적용
-- 한계: 여러 프로세스의 동시 쓰기 잠금은 지원하지 않음. 강제 종료(SIGKILL) 시
-  숨김 임시 파일(`.*.tmp`)이 남을 수 있으나 장부 파일은 유효한 상태로 유지.
-  디렉토리 자체의 `fsync`는 수행하지 않으므로 정전 상황의 영속성까지는 보장하지
-  않음
+  내보내기 파일 생성, CSV 가져오기(검증 후 한 번의 병합 쓰기), 저장 형식 변환의
+  파일별 쓰기. 백업은 디렉토리 단위로 같은 원리(스테이징 후 이름 변경)를 적용
+- 저장 형식 변환(`convert`)은 대상 장부의 4개 파일 권한을 **스테이징·백업 전에**
+  모두 검사하므로, 대상이 읽기 전용이면 백업도 만들지 않고 거부한다
 
-**실행 예시**
+**왜 사전 검사가 필요한가**
 
-데이터 디렉토리를 읽기 전용으로 바꿔 쓰기를 실패시킨 경우, 추가는 거부되고
-기존 장부와 디렉토리는 그대로 유지된다.
+POSIX(macOS·Linux)에서 파일 교체(`os.replace`)는 파일이 아닌 **디렉토리의 쓰기
+권한**으로 결정된다. 본 프로그램은 기존 파일을 열어 쓰지 않고 새 파일로
+교체하므로, 사전 검사가 없으면 `chmod 444`로 읽기 전용이 된 파일도 그대로
+교체(수정)되고 기존 권한(444)까지 복사되어 겉보기에는 아무 일도 없었던 것처럼
+보인다. 0단계 검사는 `os.access()`로 파일의 쓰기 권한(macOS `chflags uchg`,
+Linux `chattr +i` 잠금 포함)과 디렉토리의 쓰기·탐색 권한을 확인해 "읽기 전용으로
+수정을 막는다"는 사용자의 의도를 지킨다. 읽기 명령(`list`, `search`, `summary`
+등)은 계속 동작한다.
+
+**한계**
+
+- **동시 쓰기**: 여러 프로세스가 같은 장부에 동시에 쓰는 경우의 잠금은 지원하지
+  않음 (마지막 교체가 이전 교체를 덮어씀)
+- **강제 종료**: 기록 도중 프로세스가 강제 종료(SIGKILL 등)되면
+  쓰다 만 숨김 임시 파일(`.*.tmp`)이 남을 수 있음. 장부 파일은 이전 상태 그대로
+  유효하며, 남은 임시 파일은 삭제해도 무방
+- **정전**: 디렉토리 자체의 `fsync`는 수행하지 않으므로 정전·OS 충돌 상황에서
+  교체 결과의 영속성까지는 보장하지 않음
+- **읽기 전용 파일의 검사 단위**: 권한 검사는 **파일 단위**이다.
+  `transactions.jsonl`만 읽기 전용이면 거래 추가·수정·삭제는 거부되지만, 쓰기
+  가능한 `budgets.jsonl`에 대한 `budget set`은 정상 저장된다. 장부 전체를 막으려면
+  디렉토리 쓰기 권한을 제거한다(`chmod 555 <data-dir>/jsonl`)
+- **root 권한**: `os.access()`는 실제 사용자 권한을 기준으로 하므로 root는 권한
+  비트를 무시하고 저장할 수 있다 (잠금 플래그는 root도 우회하지 못함)
+- **검사와 교체 사이의 경쟁**: 0단계 검사와 4단계 교체 사이에 다른 프로세스가
+  권한을 바꾸는 경우(TOCTOU)는 막지 못한다. 이때도 교체 실패는 5단계에서 정리되어
+  원본이 유지된다
+- **Windows**: `os.access()`는 읽기 전용 속성만 반영하며 ACL은 확인하지 않는다.
+  Windows 환경의 동작은 검증하지 않았다
+
+**원자적 저장 테스트 방법**
+
+아래 절차는 macOS·Linux 셸 기준이다. 실제 데이터를 건드리지 않도록 **임시
+데이터 디렉토리**를 따로 만들어 사용하며, 저장 실패 전후의 파일 해시
+(`shasum -a 256`, Linux는 `sha256sum`)를 비교해 원본이 바이트 단위로 유지되는지
+확인한다. 해시 값과 ID는 실행마다 다르므로 **전후 값이 같은지**만 보면 된다.
+
+##### 준비
 
 ```bash
-$ chmod 555 database/jsonl                     # 쓰기 불가 상태로 변경
-$ python -m budget_app add
-Date (YYYY-MM-DD) [2026-12-22]: 2026-12-24
-Type (income/expense): expense
-Category (식비, 주거, 구독, 교통): 식비
-Amount (KRW, positive integer): 9000
-Memo (optional): 케이크
-Tags (optional, comma-separated):
-error: Cannot write /…/database/jsonl/transactions.jsonl: Permission denied.
-hint: Check that the data directory exists, is writable and has free space; the original file was left unchanged.
+$ DATA=$(mktemp -d)                                    # 테스트 전용 디렉토리
+$ budget() { python -m budget_app --data-dir "$DATA" "$@"; }
+$ printf '식비\n' | budget category add > /dev/null
+$ printf '2026-12-05\nexpense\n식비\n15000\n점심\n\n' | budget add > /dev/null
+$ TX=$DATA/jsonl/transactions.jsonl
+$ shasum -a 256 $TX                                    # 기준 해시
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+```
 
-$ chmod 755 database/jsonl
-$ python -m budget_app list --limit 2       # 기존 데이터 그대로
-ID                                    Date        Type     Category   Amount  Memo                   Tags
-------------------------------------  ----------  -------  --------  -------  ---------------------  -----------
-08120bca-5db2-5ef5-91ba-b8ddd4068afb  2027-02-28  expense  주거      650,000  월세                   home,fixed
-c0aa7ba8-4bb8-490e-bc19-82cd82794fc0  2026-12-20  expense  식비       32,000  저녁 회식 (팀 송년회)  meal,dinner
-2 transaction(s) shown, latest first.
+대화형 입력은 `printf`로 미리 정한 답을 넘기고, 표준 출력(프롬프트)은 버려
+오류 메시지(표준 오류)만 보이게 한다.
 
-$ ls -a database/jsonl                          # 임시 파일이 남지 않음
+##### 테스트 1. 디렉토리 쓰기 권한 제거 (0단계 거부)
+
+임시 파일을 만들 수 없는 디렉토리이므로 사전 검사에서 거부된다. 읽기 명령은
+계속 동작한다.
+
+```bash
+$ chmod 555 $DATA/jsonl
+$ printf '2026-12-24\nexpense\n식비\n9000\n케이크\n\n' | budget add > /dev/null; echo "exit=$?"
+error: Cannot write in $DATA/jsonl: write permission is denied for the directory.
+hint: Restore write permission (e.g. chmod u+w $DATA/jsonl) or choose another --data-dir; the original file was left unchanged.
+exit=1
+$ budget list | tail -1                                # 읽기는 정상
+1 transaction(s) shown, latest first.
+
+$ chmod 755 $DATA/jsonl
+$ shasum -a 256 $TX                                    # 기준 해시와 동일
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+$ ls -a $DATA/jsonl                                    # 임시 파일 없음
 .  ..  budgets.jsonl  categories.jsonl  recurring.jsonl  transactions.jsonl
 ```
 
-기록 **도중**(교체 직전)의 실패는 CLI로 재현하기 어려우므로 테스트로 검증한다.
-`os.replace`가 실패하도록 만든 뒤 추가·수정·삭제·카테고리·예산 쓰기를 각각
-시도하고, 원본 파일과 디렉토리가 변하지 않았는지 확인한다.
+##### 테스트 2. 파일 잠금 플래그 (0단계 거부)
+
+변경 불가 플래그가 설정된 파일은 `os.access()`가 쓰기 불가로 판단하므로 임시
+파일을 만들기 전에 거부된다. Linux에서는 `sudo chattr +i $TX` /
+`sudo chattr -i $TX`를 사용한다. (사전 검사를 통과한 뒤 4단계 교체가 실패하는
+경우의 임시 파일 정리는 [테스트 5](#테스트-5-자동화-테스트)의 단위 테스트로
+검증한다.)
+
+```bash
+$ chflags uchg $TX                                     # macOS: 변경 불가 플래그
+$ printf '2026-12-24\nexpense\n식비\n9000\n케이크\n\n' | budget add > /dev/null; echo "exit=$?"
+error: Cannot write $DATA/jsonl/transactions.jsonl: write permission is denied for the file (read-only or locked).
+hint: Restore write permission (e.g. chmod u+w $DATA/jsonl/transactions.jsonl, and clear any lock flag) or choose another --data-dir; the original file was left unchanged.
+exit=1
+
+$ chflags nouchg $TX
+$ shasum -a 256 $TX                                    # 기준 해시와 동일
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+$ ls -a $DATA/jsonl                                    # 임시 파일 없음
+.  ..  budgets.jsonl  categories.jsonl  recurring.jsonl  transactions.jsonl
+```
+
+##### 테스트 3. 읽기 전용 파일 (0단계 거부)
+
+디렉토리는 쓰기 가능하지만 파일 자체가 읽기 전용이므로 사전 검사에서 거부된다
+(위 "왜 사전 검사가 필요한가" 참고). 사전 검사가 없다면 이 저장은 성공한다.
+
+```bash
+$ chmod 444 $TX
+$ printf '2026-12-24\nexpense\n식비\n9000\n케이크\n\n' | budget add > /dev/null; echo "exit=$?"
+error: Cannot write $DATA/jsonl/transactions.jsonl: write permission is denied for the file (read-only or locked).
+hint: Restore write permission (e.g. chmod u+w $DATA/jsonl/transactions.jsonl, and clear any lock flag) or choose another --data-dir; the original file was left unchanged.
+exit=1
+
+$ budget list | tail -1                                # 거래가 추가되지 않음
+1 transaction(s) shown, latest first.
+$ chmod 600 $TX
+$ shasum -a 256 $TX                                    # 기준 해시와 동일
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+```
+
+##### 테스트 4. 저장 도중 강제 종료 (SIGKILL)
+
+10만 행 가져오기를 실행하고 기록 도중 프로세스를 강제 종료한다. 함수 `budget`을
+백그라운드로 실행하면 `$!`가 python이 아닌 셸 프로세스를 가리켜 python이 계속
+실행되므로, **python을 직접 실행**해야 한다.
+
+```bash
+$ python3 -c 'print("date,type,category,amount,memo")
+for i in range(100000): print(f"2026-{i%12+1:02d}-{i%28+1:02d},expense,식비,{i+1},row {i}")' > $DATA/big.csv
+$ shasum -a 256 $TX                                    # 기준 해시 (테스트 1–3이 모두 거부되어 준비 단계와 동일)
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+
+$ python -m budget_app --data-dir "$DATA" import --from $DATA/big.csv > /dev/null &
+$ PID=$!; sleep 2; kill -9 $PID                        # 기록 도중 강제 종료
+[1]  + killed     python -m budget_app --data-dir "$DATA" import --from $DATA/big.csv > /dev/null
+
+$ shasum -a 256 $TX                                    # 기준 해시와 동일
+5e10f38d37284ada…  /…/jsonl/transactions.jsonl
+$ ls -a $DATA/jsonl                                    # 쓰다 만 임시 파일만 남음
+.  ..  .transactions.jsonl.in_fkmof.tmp  budgets.jsonl  categories.jsonl  recurring.jsonl  transactions.jsonl
+$ wc -l < $DATA/jsonl/.transactions.jsonl.*.tmp        # 10만 행 중 일부만 기록된 상태
+   24135
+$ budget list | tail -1                                # 장부는 이전 상태(1건)로 정상 동작
+1 transaction(s) shown, latest first.
+
+$ rm $DATA/jsonl/.transactions.jsonl.*.tmp             # 남은 임시 파일 정리
+$ budget import --from $DATA/big.csv                   # 다시 실행하면 정상 완료
+Imported from $DATA/big.csv: imported=100000 skipped=0
+$ wc -l < $TX                                          # 기존 1건 + 100,000건
+  100001
+```
+
+- 종료 시점이 검증 단계(파일 기록 전)이면 임시 파일도 생기지 않는다 (이 경우
+  `wc`/`rm` 단계는 생략). 기록 중이면 위처럼 임시 파일만 남는다. 어느 경우든
+  장부 파일은 이전 상태 그대로이다.
+- 작업 종료 메시지(`killed`)의 형식은 셸에 따라 다르다 (위는 zsh).
+- 전체 가져오기는 이 환경에서 약 2.5초가 걸렸다. 환경에 따라 `sleep` 시간을
+  조정한다.
+
+##### 테스트 5. 자동화 테스트
+
+`os.replace`·`fsync` 실패처럼 CLI로 재현하기 어려운 경우는 단위 테스트로
+검증한다. 실패를 주입한 뒤 원본 파일과 디렉토리가 변하지 않았는지, 임시 파일이
+정리되었는지, 권한 비트가 유지되는지, 읽기 전용 파일·디렉토리가 거부되는지
+확인한다.
 
 ```bash
 $ PYTHONPATH=src python3 -m unittest -v \
+    tests.test_atomic \
+    tests.test_bonus.AtomicHardeningTests \
     tests.test_storage.JsonlStorageTests.test_failed_replace_preserves_original_and_cleans_temp \
-    tests.test_storage.CsvStorageTests.test_failed_replace_preserves_original_and_cleans_temp
-test_failed_replace_preserves_original_and_cleans_temp (tests.test_storage.JsonlStorageTests...) ... ok
-test_failed_replace_preserves_original_and_cleans_temp (tests.test_storage.CsvStorageTests...) ... ok
-
-----------------------------------------------------------------------
-Ran 2 tests in 0.010s
+    tests.test_storage.CsvStorageTests.test_failed_replace_preserves_original_and_cleans_temp \
+    tests.test_storage.JsonlStorageTests.test_read_only_files_refuse_writes_but_allow_reads \
+    tests.test_storage.CsvStorageTests.test_read_only_files_refuse_writes_but_allow_reads \
+    tests.test_storage.JsonlStorageTests.test_read_only_directory_refuses_writes \
+    tests.test_storage.CsvStorageTests.test_read_only_directory_refuses_writes \
+    tests.test_convert.JsonlToCsvTests.test_read_only_target_is_refused_before_any_work \
+    tests.test_convert.CsvToJsonlTests.test_read_only_target_is_refused_before_any_work \
+    tests.test_cli.ReadOnlyLedgerCliTests
+...
+Ran 20 tests in 0.459s
 
 OK
+```
+
+| 테스트 | 검증 내용 |
+| --- | --- |
+| `test_writer_exception_preserves_original` | 기록 중 예외 발생 시 원본 유지, 임시 파일 삭제 |
+| `test_replace_failure_preserves_original` | `os.replace` 실패 시 원본 유지 |
+| `test_fsync_failure_preserves_original` | `fsync` 실패 시 원본 유지 |
+| `test_preserves_permission_bits` | 교체 후에도 기존 파일 권한 유지 |
+| `test_failed_replace_preserves_original_and_cleans_temp` | 추가·수정·삭제·카테고리·예산 쓰기 각각에서 교체 실패 시 장부 전체 유지 (JSONL·CSV) |
+| `test_read_only_file_is_refused` / `test_read_only_directory_is_refused` | 읽기 전용 파일(444)·디렉토리(555)에 대한 `atomic_write()` 거부, 원본 유지, 임시 파일 없음 |
+| `test_writer_is_not_called_when_refused` | 거부 시 기록 함수가 호출되지 않음 (사전 검사가 기록보다 먼저 수행) |
+| `test_read_only_files_refuse_writes_but_allow_reads` | 읽기 전용 장부에서 추가·수정·삭제·카테고리·예산 쓰기 거부, 조회는 정상 (JSONL·CSV) |
+| `test_read_only_directory_refuses_writes` | 읽기 전용 장부 디렉토리에서 쓰기 거부, 장부 유지 (JSONL·CSV) |
+| `test_read_only_target_is_refused_before_any_work` | 변환 대상이 읽기 전용이면 `--overwrite`여도 백업·스테이징 없이 거부 |
+| `ReadOnlyLedgerCliTests` | CLI에서 쓰기는 종료 코드 1과 `error:`/`hint:`, `list`는 종료 코드 0 |
+
+테스트가 끝나면 임시 디렉토리를 삭제한다 (`chflags`를 사용했다면 먼저 해제).
+
+```bash
+$ rm -rf "$DATA"
 ```
 
 ---
@@ -955,7 +1112,7 @@ BudgetAppError (message, hint, exit_code)
 | 없는 대상 | 없는 거래 ID 수정·삭제 | 2 |
 | 충돌 | 카테고리 중복 등록, 사용 중인 카테고리 삭제, 이미 있는 파일로 내보내기, 데이터가 있는 장부로 변환 | 2 |
 | CSV 가져오기 거부 | 잘못된 행 목록(줄 번호) 출력, 전체 취소 | 2 |
-| 저장소 오류 | 깨진 JSON 줄, CSV 헤더 불일치, 정렬이 깨진 파일, 권한 없음 | 1 |
+| 저장소 오류 | 깨진 JSON 줄, CSV 헤더 불일치, 정렬이 깨진 파일, 권한 없음, 읽기 전용(잠긴) 파일·디렉토리에 대한 쓰기 | 1 |
 | 사용자 중단 | Ctrl-C → 저장하지 않음 | 130 |
 | 예상치 못한 오류 (버그) | 위에 해당하지 않는 모든 예외 | 1 |
 
@@ -1145,7 +1302,7 @@ def prompt(label: str, parse: Callable[[str], T],
 ## 11. 검증과 데모
 
 ```bash
-python3 scripts/check.py                    # 정적 검사 + 전체 테스트 (268개)
+python3 scripts/check.py                    # 정적 검사 + 전체 테스트 (278개)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
