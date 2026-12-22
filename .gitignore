@@ -19,3 +19,8 @@ htmlcov/
 # Private ledger and backup data
 database/*
 !database/.gitkeep
+
+# Packaging build artifacts
+build/
+dist/
+*.egg-info/
