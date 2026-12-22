@@ -15,11 +15,16 @@ directories (154 scripted assertions, 0 failures; also re-run on Python
 requirement-to-section mapping, observations and unverified items are in
 [terminal-test-report.md](terminal-test-report.md).
 
-Demonstration (2026-12-22): `python3 scripts/demo.py` replays every
+Demonstration (2026-12-22): `python3 scripts/demo.py` (now `scripts/validation.py`) replays every
 mandatory and bonus feature through the real CLI in a temporary directory
 (231 assertions, 42 of them expected failures, 0 unexpected failures, on
 Python 3.12.8 and 3.10.20). Step 22 runs the unit tests for laziness and
-atomic writes. See [demo.md](demo.md).
+atomic writes. See [validation.md](validation.md). On 2026-12-23 the
+script was renamed `scripts/validation.py` (same 231 assertions, PASS on
+Python 3.12.8); `scripts/demo.py` is now a readable scenario
+presentation and `scripts/demo_dummy.py` a generated-data presentation
+([demo.md](demo.md)), both smoke-tested by `tests/test_scripts.py`
+(286 tests OK on Python 3.12.8 and 3.10.20).
 
 Packaging (2026-12-22, branch `release/1.0.0`): the project installs as
 the `budget_app` package (version 1.0.0, `pyproject.toml`, no runtime
