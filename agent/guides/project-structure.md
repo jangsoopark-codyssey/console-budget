@@ -35,6 +35,7 @@ Consol-Budget/
 │           ├── base.py             # Repository interface (Protocol/ABC)
 │           ├── jsonl.py            # JSONL serializer/reader
 │           ├── csv.py              # CSV serializer/reader
+│           ├── convert.py          # JSONL <-> CSV ledger conversion
 │           └── atomic.py           # Safe temporary file replacement
 └── tests/
     ├── __init__.py
