@@ -21,6 +21,15 @@ mandatory and bonus feature through the real CLI in a temporary directory
 Python 3.12.8 and 3.10.20). Step 22 runs the unit tests for laziness and
 atomic writes. See [demo.md](demo.md).
 
+Packaging (2026-12-22, branch `release/1.0.0`): the project installs as
+the `console-budget` distribution (version 1.0.0, `pyproject.toml`, no
+runtime dependencies). Both `pip install <path or git URL>` and
+`pip install -e` work, as do `python -m console-budget`, the
+`console-budget` script and `python -m budget_app`. A regular install
+defaults to `~/.console-budget/database`; a checkout or editable install
+keeps `<repo>/database`. Tests: `test_cli.HelpTests` (launcher,
+`--version`) and `test_storage.DefaultPathTests`.
+
 ## Mandatory requirements
 
 | ID | Acceptance criterion | Status / evidence |

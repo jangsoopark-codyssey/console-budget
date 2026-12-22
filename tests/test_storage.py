@@ -487,6 +487,30 @@ class DefaultPathTests(unittest.TestCase):
     def test_default_data_dir_is_repository_database(self) -> None:
         self.assertEqual(default_data_dir(), ROOT / "database")
 
+    def test_installed_package_uses_home_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "lib" / "python3" / "site-packages"
+            anchor = site / "budget_app" / "storage" / "__init__.py"
+            self.assertEqual(
+                default_data_dir(anchor),
+                Path.home() / ".console-budget" / "database",
+            )
+
+    def test_checkout_without_pyproject_is_not_a_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            anchor = (
+                Path(tmp) / "src" / "budget_app" / "storage" / "__init__.py"
+            )
+            self.assertEqual(
+                default_data_dir(anchor),
+                Path.home() / ".console-budget" / "database",
+            )
+            (Path(tmp) / "pyproject.toml").write_text("", encoding="utf-8")
+            self.assertEqual(
+                default_data_dir(anchor),
+                Path(tmp).resolve() / "database",
+            )
+
     def test_unknown_format_rejected(self) -> None:
         with self.assertRaises(ValidationError):
             open_ledger(Path("unused"), "xml")

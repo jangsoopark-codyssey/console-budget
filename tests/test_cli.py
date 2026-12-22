@@ -15,6 +15,7 @@ from typing import Any
 import unittest
 from unittest import mock
 
+import budget_app
 from budget_app import cli
 from budget_app.storage import open_ledger
 
@@ -48,13 +49,16 @@ HELP_ROUTES = [
 
 
 def run_cli(
-    args: list[str], stdin: str = "", cwd: Path | None = None
+    args: list[str],
+    stdin: str = "",
+    cwd: Path | None = None,
+    module: str = "budget_app",
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC)
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
-        [sys.executable, "-m", "budget_app", *args],
+        [sys.executable, "-m", module, *args],
         input=stdin,
         capture_output=True,
         text=True,
@@ -66,6 +70,30 @@ def run_cli(
 
 
 class HelpTests(unittest.TestCase):
+    def test_console_budget_launcher_runs_the_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            result = run_cli(["--data-dir", str(data), "--help"],
+                             module="console-budget")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("usage: python -m console-budget", result.stdout)
+            result = run_cli(["--data-dir", str(data), "category", "list"],
+                             module="console-budget")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No categories registered", result.stdout)
+            self.assertTrue((data / "jsonl").is_dir())
+
+    def test_version_option(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            result = run_cli(["--data-dir", str(data), "--version"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.strip(),
+                f"python -m console-budget {budget_app.__version__}",
+            )
+            self.assertFalse(data.exists())
+
     def test_every_route_has_help_and_touches_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / "data"

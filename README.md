@@ -7,38 +7,57 @@ B2-1 미션의 필수 기능과 보너스 과제(백업, 반복 거래, 정렬 �
 ## 실행 환경
 
 - Python 3.10 이상 (3.10.20, 3.12.8에서 검증)
-- 외부 패키지 및 pip 설치 불필요 (표준 라이브러리만 사용)
+- 실행 시 외부 의존성 없음 (표준 라이브러리만 사용). `pip` 설치 시에만
+  빌드 도구인 setuptools가 자동으로 사용됩니다.
 - PEP 8, 타입 힌트, unittest
 
-## 실행 방법
+## 설치
 
-프로젝트 루트에서 실행합니다. 별도의 설치 과정은 없습니다.
-
-macOS / Linux:
+배포 패키지 이름은 `console-budget`입니다. 가상 환경에 설치하는 것을
+권장합니다.
 
 ```bash
-PYTHONPATH=src python3 -m budget_app --help
-PYTHONPATH=src python3 -m budget_app category add
-PYTHONPATH=src python3 -m budget_app --format csv list --limit 10
+# GitHub에서 바로 설치
+pip install git+https://github.com/jangsoopark-codyssey/console-budget
+
+# 저장소를 받은 뒤 편집 가능(editable) 모드로 설치
+git clone https://github.com/jangsoopark-codyssey/console-budget
+pip install -e console-budget
 ```
 
-Windows PowerShell:
+설치 후 어느 디렉토리에서든 실행할 수 있습니다.
+
+```bash
+python3 -m console-budget --help
+python3 -m console-budget --version
+console-budget --help          # 같은 기능의 콘솔 명령
+```
+
+설치 없이 저장소에서 바로 실행할 수도 있습니다.
+
+```bash
+PYTHONPATH=src python3 -m console-budget --help    # macOS / Linux
+```
 
 ```powershell
-$env:PYTHONPATH = "src"
-python -m budget_app --help
+$env:PYTHONPATH = "src"; python -m console-budget --help   # Windows
 ```
+
+`python3 -m budget_app`도 같은 프로그램을 실행합니다.
+
+## 실행 방법
 
 전역 옵션은 명령 **앞**에 씁니다.
 
 ```text
-python -m budget_app [--data-dir PATH] [--format jsonl|csv] COMMAND ...
+python -m console-budget [--data-dir PATH] [--format jsonl|csv] COMMAND ...
 ```
 
 | 전역 옵션 | 의미 | 기본값 |
 | --- | --- | --- |
-| `--data-dir PATH` | 데이터 기본 디렉토리 (상대 경로는 현재 작업 디렉토리 기준) | 저장소 루트의 `database/` |
+| `--data-dir PATH` | 데이터 기본 디렉토리 (상대 경로는 현재 작업 디렉토리 기준) | 아래 "데이터 저장" 참고 |
 | `--format jsonl\|csv` | 저장 방식 선택 | `jsonl` |
+| `--version` | 버전 출력 | |
 
 모든 명령과 하위 명령은 `--help`를 지원하며, 도움말 출력은 데이터 파일을
 만들거나 건드리지 않습니다.
@@ -46,13 +65,12 @@ python -m budget_app [--data-dir PATH] [--format jsonl|csv] COMMAND ...
 ## 빠른 시작
 
 ```bash
-export PYTHONPATH=src            # 이후 예시는 이 설정을 가정합니다
-python3 -m budget_app category add          # 카테고리 이름: 식비
-python3 -m budget_app category add          # 카테고리 이름: 월급
-python3 -m budget_app add                   # 날짜/유형/카테고리/금액/메모/태그 입력
-python3 -m budget_app list --limit 10
-python3 -m budget_app budget set --month 2026-12 --amount 500000
-python3 -m budget_app summary --month 2026-12 --top 3
+python3 -m console-budget category add      # 카테고리 이름: 식비
+python3 -m console-budget category add      # 카테고리 이름: 월급
+python3 -m console-budget add               # 날짜/유형/카테고리/금액/메모/태그 입력
+python3 -m console-budget list --limit 10
+python3 -m console-budget budget set --month 2026-12 --amount 500000
+python3 -m console-budget summary --month 2026-12 --top 3
 ```
 
 `add` 실행 예:
@@ -96,13 +114,13 @@ Added transaction 0782cfa6-d2c3-4550-89d0-3fc731799b16
 명령 예:
 
 ```bash
-python3 -m budget_app search --from 2026-12-01 --to 2026-12-31 \
+python3 -m console-budget search --from 2026-12-01 --to 2026-12-31 \
     --type expense --category 식비 --q 점심 --tag meal
-python3 -m budget_app update --id <ID> --amount 18000 --memo ""
-python3 -m budget_app delete --id <ID>
-python3 -m budget_app export --out dec.csv --month 2026-12
-python3 -m budget_app --format csv import --from dec.csv
-python3 -m budget_app recurring generate --month 2026-12
+python3 -m console-budget update --id <ID> --amount 18000 --memo ""
+python3 -m console-budget delete --id <ID>
+python3 -m console-budget export --out dec.csv --month 2026-12
+python3 -m console-budget --format csv import --from dec.csv
+python3 -m console-budget recurring generate --month 2026-12
 ```
 
 ### 입력 규칙
@@ -135,8 +153,16 @@ traceback은 표시하지 않습니다.
 
 ## 데이터 저장
 
-기본 저장 경로는 프로젝트 루트의 `database/`이며 `--data-dir`로 바꿀 수
-있습니다. 처음 명령을 실행할 때 선택한 저장 방식의 파일이 자동으로
+기본 저장 경로는 실행 방식에 따라 다르며, 언제든 `--data-dir`로 바꿀 수
+있습니다.
+
+| 실행 방식 | 기본 데이터 디렉토리 |
+| --- | --- |
+| 저장소에서 직접 실행 (`PYTHONPATH=src`) 또는 `pip install -e` | 저장소 루트의 `database/` |
+| `pip install` (일반 설치) | `~/.console-budget/database/` |
+
+일반 설치에서는 site-packages 안에 데이터를 쓰지 않도록 홈 디렉토리를
+사용합니다. 아래 표의 `database/`는 이 기본 디렉토리를 뜻합니다. 처음 명령을 실행할 때 선택한 저장 방식의 파일이 자동으로
 만들어지고, 기존 파일은 절대 덮어쓰지 않습니다.
 
 | 파일 | JSONL (`--format jsonl`) | CSV (`--format csv`) |
@@ -204,7 +230,10 @@ date,type,category,amount,memo,tags
 ## 프로젝트 구조
 
 ```text
+pyproject.toml       # 패키지 메타데이터 (배포 이름 console-budget)
+src/console-budget/  # python -m console-budget 진입점 (budget_app 실행)
 src/budget_app/
+├── __init__.py      # __version__
 ├── __main__.py      # python -m budget_app 진입점
 ├── cli.py           # argparse 명령, 대화형 입력, 출력
 ├── decorators.py    # 공통 오류 처리 데코레이터 (cli_errors)
