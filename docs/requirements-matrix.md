@@ -8,6 +8,19 @@ work unit is completed. PENDING means not verified, not failed.
 Acceptance status (Stage 7, 2026-12-18): all mandatory rows M01–M23 and all
 bonus rows B01–B04 are PASS.
 
+Terminal end-to-end acceptance (2026-12-22, commit `36e0205`): every row
+was re-verified by running the real CLI on both backends in isolated data
+directories (154 scripted assertions, 0 failures; also re-run on Python
+3.10.20). No status changed. Commands, expected and observed results, the
+requirement-to-section mapping, observations and unverified items are in
+[terminal-test-report.md](terminal-test-report.md).
+
+Demonstration (2026-12-22): `python3 scripts/demo.py` replays every
+mandatory and bonus feature through the real CLI in a temporary directory
+(231 assertions, 42 of them expected failures, 0 unexpected failures, on
+Python 3.12.8 and 3.10.20). Step 22 runs the unit tests for laziness and
+atomic writes. See [demo.md](demo.md).
+
 ## Mandatory requirements
 
 | ID | Acceptance criterion | Status / evidence |

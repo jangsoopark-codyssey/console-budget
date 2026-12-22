@@ -225,6 +225,20 @@ python3 scripts/check.py                               # 정적 검사 + 전체 
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
+### 데모 실행
+
+실제 CLI를 subprocess로 실행해 필수·보너스 기능 전체를 하나의 시나리오로
+보여 줍니다. 데모 데이터는 임시 디렉토리에만 만들어지며, 검증이 하나라도
+실패하면 0이 아닌 종료 코드를 반환합니다. 자세한 내용은
+[docs/demo.md](docs/demo.md)를 참고하세요.
+
+```bash
+python3 scripts/demo.py                  # JSONL + CSV + 상호 변환 (기본값)
+python3 scripts/demo.py --format csv     # 한 저장 방식만
+python3 scripts/demo.py --pause          # 단계마다 Enter 입력 후 진행
+python3 scripts/demo.py --keep-data      # 생성된 데이터 보존, 위치 출력
+```
+
 테스트는 임시 디렉토리만 사용하며 `database/`의 실제 데이터를 건드리지
 않습니다. 요구사항별 검증 근거는
 [requirements matrix](docs/requirements-matrix.md)에 정리되어 있습니다.
@@ -236,4 +250,5 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 - [Requirements matrix](docs/requirements-matrix.md)
 - [Data formats](docs/data-formats.md)
+- [Demo](docs/demo.md)
 - [Standard library reference](docs/python-standard-library.md)
