@@ -493,7 +493,7 @@ class DefaultPathTests(unittest.TestCase):
             anchor = site / "budget_app" / "storage" / "__init__.py"
             self.assertEqual(
                 default_data_dir(anchor),
-                Path.home() / ".console-budget" / "database",
+                Path.home() / ".budget_app" / "database",
             )
 
     def test_checkout_without_pyproject_is_not_a_repository(self) -> None:
@@ -503,7 +503,7 @@ class DefaultPathTests(unittest.TestCase):
             )
             self.assertEqual(
                 default_data_dir(anchor),
-                Path.home() / ".console-budget" / "database",
+                Path.home() / ".budget_app" / "database",
             )
             (Path(tmp) / "pyproject.toml").write_text("", encoding="utf-8")
             self.assertEqual(

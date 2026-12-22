@@ -18,9 +18,8 @@ Consol-Budget/
 ├── database/                       # Runtime data, ignored by Git
 ├── scripts/
 │   └── check.py
-├── pyproject.toml                  # Packaging (distribution console-budget)
+├── pyproject.toml                  # Packaging (package budget_app)
 ├── src/
-│   ├── console-budget/             # Launcher for python -m console-budget
 │   └── budget_app/
 │       ├── __init__.py             # __version__
 │       ├── __main__.py             # Thin entry point

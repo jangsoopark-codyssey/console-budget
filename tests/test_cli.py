@@ -49,16 +49,13 @@ HELP_ROUTES = [
 
 
 def run_cli(
-    args: list[str],
-    stdin: str = "",
-    cwd: Path | None = None,
-    module: str = "budget_app",
+    args: list[str], stdin: str = "", cwd: Path | None = None
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC)
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
-        [sys.executable, "-m", module, *args],
+        [sys.executable, "-m", "budget_app", *args],
         input=stdin,
         capture_output=True,
         text=True,
@@ -70,18 +67,15 @@ def run_cli(
 
 
 class HelpTests(unittest.TestCase):
-    def test_console_budget_launcher_runs_the_cli(self) -> None:
+    def test_usage_names_the_module_invocation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / "data"
-            result = run_cli(["--data-dir", str(data), "--help"],
-                             module="console-budget")
+            result = run_cli(["--data-dir", str(data), "--help"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("usage: python -m console-budget", result.stdout)
-            result = run_cli(["--data-dir", str(data), "category", "list"],
-                             module="console-budget")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("No categories registered", result.stdout)
-            self.assertTrue((data / "jsonl").is_dir())
+            self.assertTrue(
+                result.stdout.startswith("usage: python -m budget_app ")
+            )
+            self.assertFalse(data.exists())
 
     def test_version_option(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -90,7 +84,7 @@ class HelpTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 result.stdout.strip(),
-                f"python -m console-budget {budget_app.__version__}",
+                f"python -m budget_app {budget_app.__version__}",
             )
             self.assertFalse(data.exists())
 

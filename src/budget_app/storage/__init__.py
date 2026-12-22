@@ -54,7 +54,7 @@ def default_data_dir(anchor: Path | None = None) -> Path:
     A source checkout or editable install (the package lives under
     ``<root>/src/budget_app`` next to ``<root>/pyproject.toml``) keeps
     ``<root>/database``. An installed package must not write into
-    site-packages, so it uses ``~/.console-budget/database`` instead.
+    site-packages, so it uses ``~/.budget_app/database`` instead.
     ``anchor`` is this module's path and exists for tests.
     """
     module = (anchor or Path(__file__)).resolve()
@@ -63,7 +63,7 @@ def default_data_dir(anchor: Path | None = None) -> Path:
         root / "src"
     ):
         return root / "database"
-    return Path.home() / ".console-budget" / "database"
+    return Path.home() / ".budget_app" / "database"
 
 
 def _format_for(storage_format: StorageFormat) -> RecordFormat:

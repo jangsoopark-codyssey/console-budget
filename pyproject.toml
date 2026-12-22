@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "console-budget"
+name = "budget_app"
 dynamic = ["version"]
 description = "Console personal-budget (가계부) application with JSONL and CSV storage"
 readme = "README.md"
@@ -20,11 +20,11 @@ classifiers = [
 Repository = "https://github.com/jangsoopark-codyssey/console-budget"
 
 [project.scripts]
-console-budget = "budget_app.cli:main"
+budget_app = "budget_app.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["budget_app", "budget_app.storage", "console-budget"]
+packages = ["budget_app", "budget_app.storage"]
 
 [tool.setuptools.dynamic]
 version = { attr = "budget_app.__version__" }

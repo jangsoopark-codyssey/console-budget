@@ -2,7 +2,7 @@
 
 Global options precede the command::
 
-    python -m console-budget [--data-dir PATH] [--format jsonl|csv] COMMAND
+    python -m budget_app [--data-dir PATH] [--format jsonl|csv] COMMAND
 
 Storage is opened only after parsing succeeds, so ``--help`` and usage
 errors never touch the data directory.
@@ -55,7 +55,7 @@ from budget_app.validation import (
     parse_type,
 )
 
-PROG = "python -m console-budget"
+PROG = "python -m budget_app"
 Handler = Callable[[BudgetService, argparse.Namespace], int]
 T = TypeVar("T")
 _POSITIVE_INT = re.compile(r"[1-9][0-9]*")
@@ -450,7 +450,7 @@ def build_parser() -> BudgetArgumentParser:
         type=Path,
         metavar="PATH",
         help="base data directory (default: <repository>/database in a "
-        "source checkout, else ~/.console-budget/database)",
+        "source checkout, else ~/.budget_app/database)",
     )
     parser.add_argument(
         "--version",
