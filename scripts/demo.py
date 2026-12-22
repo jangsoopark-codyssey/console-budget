@@ -1,1219 +1,363 @@
-"""End-to-end demonstration of every B2-1 mandatory and bonus feature.
+"""Scenario demo of budget_app for presenting it to evaluators.
 
-The demo drives the real CLI (``python -m budget_app``) in subprocesses
-with predefined data and interactive answers, inside a new temporary
-data directory. It never imports the application, never touches the
-repository's ``database/`` directory and needs no user input unless
-``--pause`` is given.
+One story -- a user keeping a December budget -- walks through every
+feature in order: categories, recording, listing, search, update and
+delete, budgets and the monthly summary, recurring transactions, CSV
+export and import, backups, format conversion, error handling and safe
+saving. Each scene prints a short narration, the command and its real
+output. Nothing else is printed: assertions live in
+``scripts/validation.py``.
+
+The demo runs the real CLI in subprocesses inside a new temporary data
+directory, shown as ``$DEMO``. It never touches ``database/``.
 
 Usage (from the repository root)::
 
-    python3 scripts/demo.py                 # both backends (default)
-    python3 scripts/demo.py --format csv    # one backend
-    python3 scripts/demo.py --pause         # press Enter between steps
-    python3 scripts/demo.py --keep-data     # keep the generated ledgers
+    python3 scripts/demo.py               # whole scenario, no pauses
+    python3 scripts/demo.py --pause       # press Enter between scenes
+    python3 scripts/demo.py --format csv  # start on the CSV ledger
+    python3 scripts/demo.py --keep-data   # keep $DEMO and print its path
+    python3 scripts/demo.py --full-ids    # show full UUIDs
 
-Exit status: 0 if every assertion passed, 1 if any unexpected result
-occurred, 2 for invalid demo options, 130 if interrupted.
+Exit status: 0 if every command ended as expected, 1 otherwise, 130 if
+interrupted.
 """
 
 import argparse
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-import hashlib
+from collections.abc import Sequence
 import os
 from pathlib import Path
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
-import textwrap
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-FORMATS = ("jsonl", "csv")
-UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-UUID_ROW = re.compile(rf"^({UUID})\s")
-LEDGER_FILES = ("transactions", "categories", "budgets", "recurring")
-RULE = "=" * 78
-THIN = "-" * 78
+from showcase import (
+    Show, Style, color_wanted, digest, posix_permissions, short_id,
+)
+
 MISSING_ID = "00000000-0000-4000-8000-000000000000"
+CATEGORIES = ("식비", "카페", "교통", "쇼핑", "주거", "문화", "월급", "부수입")
 
-# Predefined transactions: key -> interactive answers for `add`
-# (date, type, category, amount, memo, tags).
-TRANSACTIONS: dict[str, tuple[str, str, str, str, str, str]] = {
-    "T1": ("2026-12-01", "income", "월급", "3000000", "12월 급여", "salary"),
-    "T2": ("2026-12-05", "expense", "식비", "15000", "점심 Lunch",
-           "meal, lunch,meal"),
-    "T3": ("2026-12-05", "expense", "교통", "1250", "버스", "transport"),
-    "T4": ("2026-12-20", "expense", "식비", "32000", "저녁 회식",
-           "meal,dinner"),
-    "T5": ("2026-12-31", "expense", "교통", "45750", '택시, "심야"',
-           "transport,night"),
-    "T6": ("2026-11-30", "expense", "식비", "9000", "lunch box", "meal"),
-    "T7": ("2027-01-02", "expense", "주거", "600000", "1월 관리비", "home"),
-    "T8": ("2026-12-10", "expense", "구독", "9900", "OTT", "subscription"),
-}
-CATEGORIES = ("식비", "교통", "월급", "주거", "구독", "임시")
-IMPORT_CSV = (
-    "amount,date,type,category,memo\n"
-    "8000,2027-01-10,expense,식비,\"점심, 도시락\"\n"
-    "3100000,2027-01-25,income,월급,1월 급여\n"
+# Interactive answers for `add`: date, type, category, amount, memo, tags.
+FIRST = ("2026-12-05", "expense", "식비", "12000", "점심 김치찌개",
+         "점심,회사")
+MORE = (
+    ("2026-12-01", "income", "월급", "3200000", "12월 급여", "salary"),
+    ("2026-12-03", "expense", "교통", "62000", "교통카드 충전", ""),
+    ("2026-12-08", "expense", "카페", "5800", "Starbucks 라떼", "coffee"),
+    ("2026-12-12", "expense", "식비", "48000", "팀 송년회 저녁", "회식"),
+    ("2026-12-14", "expense", "문화", "28000", "영화 관람", "주말"),
+    ("2026-12-19", "expense", "카페", "6300", "starbucks 케이크",
+     "coffee,주말"),
+    ("2026-12-21", "expense", "쇼핑", "89000", "겨울 장갑", ""),
+    ("2026-11-28", "expense", "식비", "9000", "점심 도시락", "점심"),
 )
-BAD_IMPORT_CSV = (
+LAPTOP_BAG = ("2026-12-22", "expense", "쇼핑", "120000", "노트북 가방", "")
+BANK_CSV = (
     "date,type,category,amount,memo,tags\n"
-    "2027-01-11,expense,식비,5000,valid row,\n"
-    "2027-02-30,expense,식비,5000,,\n"
-    "2027-01-12,transfer,식비,5000,,\n"
-    "2027-01-13,expense,미등록,5000,,\n"
-    "2027-01-14,expense,식비,0,,\n"
+    "2026-12-24,expense,식비,35000,크리스마스 케이크,\"주말,파티\"\n"
+    "2026-12-26,expense,교통,4500,택시,\n"
+    "2026-12-27,income,부수입,150000,중고 거래,\n"
 )
-
-# Internal requirements proven by automated tests (step 22).
-INTERNAL_TESTS: dict[str, tuple[str, ...]] = {
-    "Lazy generator reads (list/search/summary/paging)": (
-        "tests.test_storage.{F}StorageTests.test_iteration_is_lazy",
-        "tests.test_services.{F}ServiceTests."
-        "test_list_reads_at_most_limit_records",
-        "tests.test_services.{F}ServiceTests."
-        "test_search_yields_before_end_of_file",
-        "tests.test_services.{F}ServiceTests."
-        "test_search_stops_after_from_bound",
-        "tests.test_services.{F}ServiceTests."
-        "test_summary_stops_before_older_months",
-        "tests.test_decorators_formatting.FormattingTests."
-        "test_pages_are_lazy_and_bounded",
-    ),
-    "Atomic writes and failure recovery": (
-        "tests.test_atomic",
-        "tests.test_bonus.AtomicHardeningTests",
-        "tests.test_storage.{F}StorageTests."
-        "test_failed_replace_preserves_original_and_cleans_temp",
-        "tests.test_services.{F}ServiceTests."
-        "test_failed_commit_keeps_original",
-        "tests.test_interchange.{F}InterchangeTests."
-        "test_import_commit_failure_preserves_ledger",
-        "tests.test_bonus.{F}BonusTests.test_failed_backup_publishes_nothing",
-    ),
-    "Shared error decorator (functools.wraps, exit codes)": (
-        "tests.test_decorators_formatting.CliErrorsDecoratorTests",
-    ),
-}
-
-REQUIREMENTS = {
-    "1": "M02", "2": "M05 M06", "3": "M15", "4": "M03 M04 M07",
-    "5": "M08 B03", "6": "M09", "7": "M13", "8": "M14", "9": "M14",
-    "10": "M10 M12", "11": "M11 M12", "12": "M15", "13": "M17 M18",
-    "14": "M16 M18", "15": "M04 M20", "16": "B02", "17": "B02",
-    "18": "B01", "19": "M05 M06", "20": "M06", "21": "M18",
-    "22": "M08 M09 M12 M19 B04",
-}
-
-
-# -- results ---------------------------------------------------------------
-
-
-@dataclass
-class Run:
-    """One finished CLI execution."""
-
-    command: list[str]
-    stdin: list[str]
-    exit_code: int
-    stdout: str
-    stderr: str
-
-    def ids(self) -> list[str]:
-        """Transaction or rule IDs in table rows, in display order."""
-        return [m.group(1) for line in self.stdout.splitlines()
-                if (m := UUID_ROW.match(line))]
-
-    def rows(self) -> list[list[str]]:
-        """Table rows split into cells (two or more spaces)."""
-        return [re.split(r"\s{2,}", line.strip())
-                for line in self.stdout.splitlines() if UUID_ROW.match(line)]
-
-
-@dataclass
-class StepRecord:
-    """Outcome of one numbered step."""
-
-    number: str
-    title: str
-    status: str = "PASS"
-    actions: int = 0
-    expected_failures: int = 0
-    failures: list[str] = field(default_factory=list)
-
-
-class Report:
-    """Collects step outcomes and prints the final summary."""
-
-    def __init__(self) -> None:
-        self.steps: list[StepRecord] = []
-
-    @property
-    def current(self) -> StepRecord:
-        return self.steps[-1]
-
-    def unexpected(self) -> list[str]:
-        return [f"Step {s.number}: {f}" for s in self.steps
-                for f in s.failures]
-
-
-# -- presentation ----------------------------------------------------------
-
-
-class Presenter:
-    """Console output and optional manual pacing."""
-
-    def __init__(self, pause: bool) -> None:
-        self.pause = pause
-
-    @staticmethod
-    def show(text: str = "") -> None:
-        print(text, flush=True)
-
-    def block(self, label: str, text: str) -> None:
-        lines = text.rstrip("\n").splitlines() or ["(empty)"]
-        self.show(f"  {label}:")
-        for line in lines:
-            self.show(f"    | {line}")
-
-    def wait(self) -> None:
-        if not self.pause:
-            return
-        try:
-            input("\n  [--pause] Press Enter for the next step "
-                  "(Ctrl-C to stop) ...")
-        except EOFError:
-            self.show("\n  (stdin closed: continuing without pausing)")
-            self.pause = False
-
-
-def transcript(stdout: str, answers: Sequence[str]) -> tuple[str, str]:
-    """Pair interactive prompts with the answers that were sent.
-
-    Prompts are written without a newline, so they precede the first
-    result line. Each prompt consumes one answer, including re-prompts.
-    Returns (transcript, remaining stdout).
-    """
-    rest = stdout
-    pairs: list[str] = []
-    for answer in answers:
-        cut = rest.find(": ")
-        newline = rest.find("\n")
-        if cut < 0 or (0 <= newline < cut):
-            break
-        pairs.append(f"{rest[:cut + 1]} {answer}")
-        rest = rest[cut + 2:]
-    return "\n".join(pairs), rest
-
-
-# -- demo engine -----------------------------------------------------------
-
-
-Check = Callable[[Run], "str | None"]
-
-
-class Demo:
-    """Runs steps and actions against one temporary data directory."""
-
-    def __init__(self, base: Path, presenter: Presenter,
-                 report: Report) -> None:
-        self.base = base
-        self.data = base / "data"
-        self.files = base / "files"
-        self.files.mkdir(parents=True, exist_ok=True)
-        self.p = presenter
-        self.report = report
-        self.env = dict(os.environ)
-        self.env["PYTHONPATH"] = str(SRC)
-        self.env["PYTHONIOENCODING"] = "utf-8"
-
-    # -- low level ------------------------------------------------------
-
-    def cli(self, args: Sequence[str], answers: Sequence[str] = (),
-            data_dir: Path | None = None) -> Run:
-        """Execute the CLI once in a new process."""
-        command = [sys.executable, "-m", "budget_app", "--data-dir",
-                   str(data_dir or self.data), *args]
-        stdin = "".join(f"{answer}\n" for answer in answers)
-        completed = subprocess.run(
-            command, input=stdin, capture_output=True, text=True,
-            encoding="utf-8", env=self.env, cwd=ROOT, timeout=120,
-        )
-        return Run(command, list(answers), completed.returncode,
-                   completed.stdout, completed.stderr)
-
-    def shown(self, command: Sequence[str]) -> str:
-        """Readable command line: `budget` stands for the module call."""
-        parts = list(command[3:])
-        text = " ".join(
-            f'"{part}"' if (" " in part or part == "") else part
-            for part in parts
-        )
-        return "budget " + text.replace(str(self.base), "$DEMO")
-
-    def ledger_digest(self, fmt: str, data_dir: Path | None = None) -> str:
-        """Hash of every ledger file of a backend (for 'unchanged')."""
-        digest = hashlib.sha256()
-        folder = (data_dir or self.data) / fmt
-        for name in LEDGER_FILES:
-            path = folder / f"{name}.{fmt}"
-            digest.update(path.read_bytes() if path.exists() else b"-")
-        return digest.hexdigest()
-
-    # -- steps and actions ----------------------------------------------
-
-    def step(self, number: str, title: str, purpose: str) -> None:
-        if self.report.steps:
-            self.p.wait()
-        self.report.steps.append(StepRecord(number, title))
-        self.p.show()
-        self.p.show(RULE)
-        self.p.show(f"STEP {number}: {title}")
-        self.p.show(f"Purpose: {purpose}")
-        reqs = REQUIREMENTS.get(number.split(".")[-1])
-        if reqs:
-            self.p.show(f"Requirements: {reqs}")
-        self.p.show(RULE)
-
-    def action(
-        self,
-        purpose: str,
-        args: Sequence[str],
-        *,
-        expect: str,
-        answers: Sequence[str] = (),
-        exit_code: int = 0,
-        out: Sequence[str] = (),
-        err: Sequence[str] = (),
-        check: Check | None = None,
-        data_dir: Path | None = None,
-    ) -> Run:
-        """Run one command, display everything and assert the result."""
-        run = self.cli(args, answers, data_dir)
-        record = self.report.current
-        record.actions += 1
-        self.p.show()
-        self.p.show(f"- {purpose}")
-        self.p.show(f"  Command: {self.shown(run.command)}")
-        if answers:
-            self.p.block("Interactive input (predefined)",
-                         "\n".join(a if a else "(empty line)"
-                                   for a in answers))
-            talk, rest = transcript(run.stdout, answers)
-            if talk:
-                self.p.block("Prompt transcript", talk)
-            self.p.block("stdout", rest)
-        else:
-            self.p.block("stdout", run.stdout)
-        self.p.block("stderr", run.stderr)
-        self.p.show(f"  Expected: {expect}")
-        problems = self.evaluate(run, exit_code, out, err, check)
-        verdict = "PASS"
-        if problems:
-            verdict = "FAIL (unexpected)"
-            record.status = "FAIL"
-            record.failures.append(f"{purpose}: {'; '.join(problems)}")
-        elif exit_code != 0:
-            verdict = f"PASS (expected failure, exit {exit_code})"
-            record.expected_failures += 1
-        self.p.show(f"  Observed exit code: {run.exit_code}")
-        self.p.show(f"  Result: {verdict}")
-        for problem in problems:
-            self.p.show(f"    !! {problem}")
-        return run
-
-    @staticmethod
-    def evaluate(run: Run, exit_code: int, out: Sequence[str],
-                 err: Sequence[str], check: Check | None) -> list[str]:
-        problems: list[str] = []
-        if run.exit_code != exit_code:
-            problems.append(f"exit code {run.exit_code} != {exit_code}")
-        for text in out:
-            if text not in run.stdout:
-                problems.append(f"stdout lacks {text!r}")
-        for text in err:
-            if text not in run.stderr:
-                problems.append(f"stderr lacks {text!r}")
-        if "Traceback" in run.stderr:
-            problems.append("Python traceback on stderr")
-        if exit_code != 0 and "hint:" not in run.stderr:
-            problems.append("error without a 'hint:' line")
-        if check is not None and not problems:
-            message = check(run)
-            if message:
-                problems.append(message)
-        return problems
-
-    def inspect(self, purpose: str, expect: str,
-                evidence: Callable[[], tuple[str, str | None]]) -> None:
-        """Display a filesystem observation (no CLI call)."""
-        record = self.report.current
-        record.actions += 1
-        text, problem = evidence()
-        self.p.show()
-        self.p.show(f"- {purpose}")
-        self.p.block("Observed", text)
-        self.p.show(f"  Expected: {expect}")
-        if problem:
-            record.status = "FAIL"
-            record.failures.append(f"{purpose}: {problem}")
-            self.p.show("  Result: FAIL (unexpected)")
-            self.p.show(f"    !! {problem}")
-        else:
-            self.p.show("  Result: PASS")
-
-    def skip(self, number: str, title: str, reason: str) -> None:
-        self.report.steps.append(StepRecord(number, title, "SKIPPED"))
-        self.p.show()
-        self.p.show(RULE)
-        self.p.show(f"STEP {number}: {title}")
-        self.p.show(f"SKIPPED: {reason}")
-        self.p.show(RULE)
-
-
-# -- checks ----------------------------------------------------------------
-
-
-def ids_equal(expected: Callable[[], list[str]], label: str) -> Check:
-    """Table IDs must equal ``expected()`` in this exact order."""
-
-    def check(run: Run) -> str | None:
-        want = expected()
-        got = run.ids()
-        return None if got == want else f"{label}: got {got}, want {want}"
-
-    return check
-
-
-def dates_descending(run: Run) -> str | None:
-    dates = [row[1] for row in run.rows()]
-    if dates != sorted(dates, reverse=True):
-        return f"dates not latest-first: {dates}"
-    return None
-
-
-def all_of(*checks: Check) -> Check:
-    def check(run: Run) -> str | None:
-        for item in checks:
-            message = item(run)
-            if message:
-                return message
-        return None
-
-    return check
-
-
-def matches(pattern: str) -> Check:
-    regex = re.compile(pattern, re.MULTILINE)
-
-    def check(run: Run) -> str | None:
-        found = regex.search(run.stdout)
-        return None if found else f"stdout does not match {pattern!r}"
-
-    return check
-
-
-# -- scenario --------------------------------------------------------------
+BAD_CSV = (
+    "date,type,category,amount,memo,tags\n"
+    "2026-12-28,expense,식비,8000,정상 행,\n"
+    "2026-02-30,expense,식비,8000,없는 날짜,\n"
+    "2026-12-29,expense,술집,30000,미등록 카테고리,\n"
+)
+RECAP = (
+    ("시작하기", "--version, --help, 명령 목록"),
+    ("카테고리", "category add / list (등록된 카테고리만 거래에 사용)"),
+    ("거래 기록", "add 대화형 입력, 쉼표 태그, 한글 메모"),
+    ("목록", "list (최신순 정렬 표), --limit"),
+    ("검색", "search 기간·유형·카테고리·키워드·태그, 조건 조합"),
+    ("수정·삭제", "update (지정 필드만 변경, ID 유지), delete"),
+    ("예산·요약", "budget set/get, summary 수입·지출·잔액·순위·예산 초과 경고"),
+    ("반복 거래", "recurring add/list/generate, 말일 보정, 중복 생성 방지"),
+    ("CSV 입출력", "export (월·기간), import (검증 후 일괄 반영)"),
+    ("백업", "backup 타임스탬프 스냅샷"),
+    ("형식 변환", "convert JSONL ↔ CSV, 저장 파일 확인"),
+    ("오류 처리", "재입력 안내, error/hint 메시지, 종료 코드 2"),
+    ("안전한 저장", "읽기 전용 파일 거부, 원본 유지 (원자적 저장)"),
+)
 
 
 class Scenario:
-    """Steps 2-19 for one backend; IDs are captured as they appear."""
+    """The scenes of the demo, in presentation order."""
 
-    def __init__(self, demo: Demo, fmt: str, prefix: str = "") -> None:
-        self.d = demo
-        self.fmt = fmt
-        self.prefix = prefix
+    def __init__(self, show: Show, base: Path) -> None:
+        self.s = show
+        self.base = base
+        self.files = base / "files"
+        self.files.mkdir()
         self.ids: dict[str, str] = {}
-        self.rules: dict[str, str] = {}
+        show.total_scenes = len(RECAP)
 
-    def n(self, number: int) -> str:
-        return f"{self.prefix}{number}"
+    @property
+    def other(self) -> str:
+        return "csv" if self.s.fmt == "jsonl" else "jsonl"
 
-    def a(self, purpose: str, args: Sequence[str], **kwargs: object
-          ) -> Run:
-        return self.d.action(purpose, ["--format", self.fmt, *args],
-                             **kwargs)  # type: ignore[arg-type]
-
-    def order(self, *keys: str) -> Callable[[], list[str]]:
-        return lambda: [self.ids[key] for key in keys]
+    def add(self, answers: Sequence[str], key: str = "", *,
+            compact: bool = True, exit_code: int = 0) -> None:
+        result = self.s.ask(["add"], answers, compact=compact,
+                            exit_code=exit_code)
+        if key and result.uuids():
+            self.ids[key] = result.uuids()[0]
 
     def run(self) -> None:
-        for number, method in enumerate(
-            (self.initialize, self.categories, self.add_transactions,
-             self.listing, self.search, self.summary, self.budgets,
-             self.budget_usage, self.update, self.delete,
-             self.category_removal, self.export, self.import_csv,
-             self.invalid_input, self.recurring, self.recurring_duplicates,
-             self.backup, self.persistence),
-            start=2,
-        ):
-            method(self.n(number))
+        for scene in (self.start, self.categories, self.record,
+                      self.listing, self.search, self.edit,
+                      self.budget, self.recurring, self.csv, self.backup,
+                      self.convert, self.errors, self.safe_save):
+            scene()
 
-    # 2 ----------------------------------------------------------------
+    # -- scenes ---------------------------------------------------------
 
-    def initialize(self, number: str) -> None:
-        other = "csv" if self.fmt == "jsonl" else "jsonl"
-        other_existed = (self.d.data / other).exists()
-        self.d.step(number, f"Initialize an empty {self.fmt} ledger",
-                    "First non-help command creates the backend files; "
-                    "existing data and the other backend are untouched.")
-        self.a("First command on a new ledger", ["category", "list"],
-               expect="exit 0 and an explicit empty-registry message",
-               out=["No categories registered"])
-        folder = self.d.data / self.fmt
-
-        def files() -> tuple[str, str | None]:
-            lines, problem = [], None
-            for name in LEDGER_FILES:
-                path = folder / f"{name}.{self.fmt}"
-                if not path.exists():
-                    problem = f"{path.name} missing"
-                    continue
-                raw = path.read_bytes()
-                lines.append(f"{path.name:<20} {len(raw):>3} bytes  "
-                             f"{raw.decode('utf-8')!r}")
-                if self.fmt == "jsonl" and raw:
-                    problem = f"{path.name} not empty"
-                if self.fmt == "csv" and not raw.endswith(b"\r\n"):
-                    problem = f"{path.name} has no header"
-            if not other_existed and (self.d.data / other).exists():
-                problem = f"{other} backend was created"
-            note = "existed before" if other_existed else "not created"
-            lines.append(f"{other}/ backend: {note}")
-            return "\n".join(lines), problem
-
-        self.d.inspect(
-            f"Inspect $DEMO/data/{self.fmt}/",
-            "4 files; JSONL files empty, CSV files contain only their "
-            "header; the other backend is not touched",
-            files,
+    def start(self) -> None:
+        self.s.scene(
+            "시작하기 — 프로그램 확인",
+            "budget_app은 콘솔에서 쓰는 개인 가계부이다. 하위 명령으로 "
+            "모든 기능을 실행하며, 아래 시연의 모든 명령은 실제 CLI를 "
+            "새 프로세스로 실행한 결과이다.",
         )
+        self.s.cmd(["--version"])
+        self.s.cmd(["--help"])
 
-    # 3 ----------------------------------------------------------------
-
-    def categories(self, number: str) -> None:
-        self.d.step(number, "Register and list categories",
-                    "Categories are registered interactively before use; "
-                    "names are trimmed and duplicates are rejected.")
-        for name in CATEGORIES:
-            self.a(f"Register category {name}", ["category", "add"],
-                   answers=[name], expect=f"Added category '{name}'",
-                   out=[f"Added category '{name}'"])
-        self.a("Register a duplicate (with surrounding spaces)",
-               ["category", "add"], answers=["  식비  "], exit_code=2,
-               expect="exit 2: already exists, with a hint",
-               err=["already exists"])
-        self.a("List categories", ["category", "list"],
-               expect="6 names in registration order",
-               out=["6 category(ies)."],
-               check=matches(r"^식비\n교통\n월급\n주거\n구독\n임시\n"))
-
-    # 4 ----------------------------------------------------------------
-
-    def add_transactions(self, number: str) -> None:
-        self.d.step(number, "Add predefined income and expense transactions",
-                    "Interactive add prompts for date, type, category, "
-                    "amount, memo and tags and prints the generated ID.")
-        for key, answers in TRANSACTIONS.items():
-            date, kind, category, amount = answers[:4]
-            run = self.a(
-                f"Add {key}: {date} {kind} {category} {amount}", ["add"],
-                answers=answers, expect="exit 0 and 'Added transaction <ID>'",
-                check=matches(rf"Added transaction {UUID}"),
-            )
-            found = re.search(rf"Added transaction ({UUID})", run.stdout)
-            if found:
-                self.ids[key] = found.group(1)
-        self.d.inspect(
-            "Captured transaction IDs", "8 distinct IDs",
-            lambda: ("\n".join(f"{k} = {v}" for k, v in self.ids.items()),
-                     None if len(set(self.ids.values())) == 8
-                     else "IDs missing or duplicated"),
+    def categories(self) -> None:
+        self.s.scene(
+            "카테고리 등록",
+            "거래는 등록된 카테고리만 사용할 수 있다. 먼저 이번 달에 쓸 "
+            "카테고리를 등록한다. 첫 명령은 프롬프트와 입력을 그대로 "
+            "보이고, 같은 명령의 반복은 입력값만 한 줄로 줄여 보인다.",
         )
+        self.s.ask(["category", "add"], [CATEGORIES[0]])
+        for name in CATEGORIES[1:]:
+            self.s.ask(["category", "add"], [name], compact=True)
+        self.s.cmd(["category", "list"])
 
-    # 5 ----------------------------------------------------------------
-
-    def listing(self, number: str) -> None:
-        self.d.step(number, "List transactions latest first",
-                    "Records are stored and listed by date descending; "
-                    "--limit bounds the output (default 20).")
-        self.a("List all (default limit 20)", ["list"],
-               expect="8 rows from 2027-01-02 down to 2026-11-30",
-               out=["8 transaction(s) shown, latest first."],
-               check=dates_descending)
-        self.a("List with --limit 3", ["list", "--limit", "3"],
-               expect="only the 3 latest: T7, T5, T4",
-               check=ids_equal(self.order("T7", "T5", "T4"), "order"))
-
-    # 6 ----------------------------------------------------------------
-
-    def search(self, number: str) -> None:
-        self.d.step(number, "Search with every supported filter",
-                    "Filters --from/--to (inclusive), --category, --type, "
-                    "--q (memo, case-insensitive) and --tag (exact) are "
-                    "combined with AND.")
-        dec = ["--from", "2026-12-01", "--to", "2026-12-31"]
-
-        def december(run: Run) -> str | None:
-            want = {self.ids[k] for k in ("T1", "T2", "T3", "T4", "T5",
-                                          "T8")}
-            got = run.ids()
-            if set(got) != want or len(got) != 6:
-                return f"December rows {got}"
-            return dates_descending(run)
-
-        self.a("Date range --from/--to", ["search", *dec],
-               expect="6 December rows, both boundary days included",
-               check=december)
-        self.a("Single-day range (inclusive)",
-               ["search", "--from", "2026-12-31", "--to", "2026-12-31"],
-               expect="only T5",
-               check=ids_equal(self.order("T5"), "ids"))
-        self.a("--category", ["search", "--category", "식비"],
-               expect="T4, T2, T6", check=ids_equal(
-                   self.order("T4", "T2", "T6"), "ids"))
-        self.a("--type", ["search", "--type", "income"],
-               expect="only T1", check=ids_equal(self.order("T1"), "ids"))
-        self.a("--q (case-insensitive memo keyword)",
-               ["search", "--q", "LUNCH"], expect="T2 and T6",
-               check=ids_equal(self.order("T2", "T6"), "ids"))
-        self.a("--tag (exact match)", ["search", "--tag", "meal"],
-               expect="T4, T2, T6",
-               check=ids_equal(self.order("T4", "T2", "T6"), "ids"))
-        self.a("--tag does not match partially",
-               ["search", "--tag", "mea"],
-               expect="no rows, exit 0", out=["No matching transactions."])
-        self.a("All six filters combined",
-               ["search", *dec, "--category", "식비", "--type", "expense",
-                "--q", "점심", "--tag", "lunch"],
-               expect="only T2", check=ids_equal(self.order("T2"), "ids"))
-
-    # 7 ----------------------------------------------------------------
-
-    def summary(self, number: str) -> None:
-        self.d.step(number, "Monthly summary and category ranking",
-                    "Totals for one month and the top-N expense "
-                    "categories (ties broken by name).")
-        self.a("Summary for 2026-12, top 3",
-               ["summary", "--month", "2026-12", "--top", "3"],
-               expect="income 3,000,000, expense 103,900, balance "
-                      "2,896,100; 교통 47,000 / 식비 47,000 (tie, name "
-                      "order) / 구독 9,900",
-               check=all_of(
-                   matches(r"Income +3,000,000"),
-                   matches(r"Expense +103,900"),
-                   matches(r"Balance +2,896,100"),
-                   matches(r"1 +교통 +47,000.*\n +2 +식비 +47,000.*\n"
-                           r" +3 +구독 +9,900"),
-               ))
-        self.a("Summary with --top 1",
-               ["summary", "--month", "2026-12", "--top", "1"],
-               expect="only the first-ranked category (교통)",
-               out=["Top 1 expense categories"],
-               check=matches(r"1 +교통 +47,000"))
-        self.a("Summary for a month without data",
-               ["summary", "--month", "2030-01"],
-               expect="explicit no-data message, zero totals, exit 0",
-               out=["No transactions recorded in 2030-01.",
-                    "No expenses in this month."])
-
-    # 8 ----------------------------------------------------------------
-
-    def budgets(self, number: str) -> None:
-        self.d.step(number, "Set and retrieve monthly budgets",
-                    "Budgets are stored per month and can be replaced.")
-        self.a("Get an unset budget",
-               ["budget", "get", "--month", "2026-12"],
-               expect="'No budget set', exit 0", out=["No budget set"])
-        self.a("Set the 2026-12 budget",
-               ["budget", "set", "--month", "2026-12", "--amount", "120000"],
-               expect="set to 120,000 KRW", out=["set to 120,000 KRW"])
-        self.a("Retrieve it", ["budget", "get", "--month", "2026-12"],
-               expect="120,000 KRW", out=["Budget for 2026-12: 120,000 KRW"])
-
-    # 9 ----------------------------------------------------------------
-
-    def budget_usage(self, number: str) -> None:
-        self.d.step(number, "Budget usage and overspending warning",
-                    "Summary shows usage; a warning appears only when "
-                    "expense exceeds the budget.")
-        self.a("Normal usage (103,900 of 120,000)",
-               ["summary", "--month", "2026-12"],
-               expect="Budget usage: 86.6% and no warning",
-               out=["Budget usage: 86.6%"],
-               check=lambda r: "unexpected WARNING" if "WARNING" in r.stdout
-               else None)
-        self.a("Set the budget exactly to the expense",
-               ["budget", "set", "--month", "2026-12", "--amount", "103900"],
-               expect="replaced, previous amount reported",
-               out=["(was 120,000 KRW)"])
-        self.a("Usage at 100% (boundary)",
-               ["summary", "--month", "2026-12"],
-               expect="Budget usage: 100.0% and still no warning",
-               out=["Budget usage: 100.0%"],
-               check=lambda r: "unexpected WARNING" if "WARNING" in r.stdout
-               else None)
-        self.a("Lower the budget below the expense",
-               ["budget", "set", "--month", "2026-12", "--amount", "100000"],
-               expect="set to 100,000 KRW", out=["set to 100,000 KRW"])
-        self.a("Overspending", ["summary", "--month", "2026-12"],
-               expect="usage 103.9% and a WARNING line",
-               out=["Budget usage: 103.9%",
-                    "WARNING: expenses exceed the budget by 3,900 KRW."])
-
-    # 10 ---------------------------------------------------------------
-
-    def update(self, number: str) -> None:
-        self.d.step(number, "Update an existing transaction",
-                    "Option-based update changes only the given fields "
-                    "and keeps the ID; a date change re-orders the "
-                    "ledger.")
-        self.a("Change amount and memo of T2",
-               ["update", "--id", self.ids["T2"], "--amount", "16000",
-                "--memo", "점심 Lunch (수정)"],
-               expect="'Updated transaction <same ID>' with new values",
-               out=[f"Updated transaction {self.ids['T2']}",
-                    "16,000 KRW memo='점심 Lunch (수정)' tags=meal,lunch"])
-        self.a("Move T6 into December and clear its tags",
-               ["update", "--id", self.ids["T6"], "--date", "2026-12-15",
-                "--tags", ""],
-               expect="updated; tags removed",
-               out=[f"Updated transaction {self.ids['T6']}"],
-               check=lambda r: "tags still shown" if "tags=" in r.stdout
-               else None)
-        self.a("List again", ["list"],
-               expect="T6 now between T4 (12-20) and T8 (12-10)",
-               check=all_of(dates_descending, ids_equal(
-                   self.order("T7", "T5", "T4", "T6", "T8", "T2", "T3",
-                              "T1")
-                   if self.ids["T2"] > self.ids["T3"] else
-                   self.order("T7", "T5", "T4", "T6", "T8", "T3", "T2",
-                              "T1"), "order")))
-
-    # 11 ---------------------------------------------------------------
-
-    def delete(self, number: str) -> None:
-        self.d.step(number, "Delete an existing transaction",
-                    "Delete by ID; deleting it again is an error.")
-        self.a("Delete T7", ["delete", "--id", self.ids["T7"]],
-               expect="'Deleted transaction <ID>'",
-               out=[f"Deleted transaction {self.ids['T7']}"])
-        self.a("Delete T7 again", ["delete", "--id", self.ids["T7"]],
-               exit_code=2, expect="exit 2: does not exist",
-               err=["does not exist"])
-        self.a("Confirm with list", ["list"],
-               expect="7 rows and T7 absent",
-               out=["7 transaction(s) shown"],
-               check=lambda r: "T7 still listed"
-               if self.ids["T7"] in r.stdout else None)
-
-    # 12 ---------------------------------------------------------------
-
-    def category_removal(self, number: str) -> None:
-        self.d.step(number, "Category removal and protection",
-                    "Unused categories can be removed; categories used "
-                    "by transactions cannot.")
-        self.a("Remove unused category 임시", ["category", "remove"],
-               answers=["임시"], expect="Removed category '임시'",
-               out=["Removed category '임시'"])
-        before = self.d.ledger_digest(self.fmt)
-        self.a("Try to remove 식비 (used by transactions)",
-               ["category", "remove"], answers=["식비"], exit_code=2,
-               expect="exit 2: used by transactions; nothing changed",
-               err=["used by transactions"],
-               check=lambda r: None
-               if self.d.ledger_digest(self.fmt) == before
-               else "ledger changed")
-        self.a("Try to remove a category that does not exist",
-               ["category", "remove"], answers=["없음"], exit_code=2,
-               expect="exit 2: does not exist", err=["does not exist"])
-        self.a("List categories", ["category", "list"],
-               expect="5 categories, 임시 gone", out=["5 category(ies)."],
-               check=lambda r: "임시 still listed" if "임시" in r.stdout
-               else None)
-
-    # 13 ---------------------------------------------------------------
-
-    def export(self, number: str) -> None:
-        self.d.step(number, "Export transactions to CSV",
-                    "Export one month or an inclusive date range to a "
-                    "new UTF-8 CSV with the interchange header.")
-        out = self.d.files / f"{self.fmt}-2026-12.csv"
-        self.a("Export December 2026",
-               ["export", "--out", str(out), "--month", "2026-12"],
-               expect="7 rows exported", out=["Exported 7 transaction(s)"])
-        self.d.inspect(
-            f"Content of {out.name}",
-            "header date,type,category,amount,memo,tags and 7 rows; "
-            "commas/quotes escaped",
-            lambda: self.csv_evidence(out, 7),
+    def record(self) -> None:
+        self.s.scene(
+            "거래 기록",
+            "add는 날짜·유형·카테고리·금액·메모·태그를 차례로 묻는다. "
+            "날짜의 [ ] 안은 Enter만 눌렀을 때 쓰이는 오늘 날짜이다. "
+            "저장 후 새 거래의 ID와 내용을 보여 준다.",
         )
-        rng = self.d.files / f"{self.fmt}-range.csv"
-        self.a("Export a date range",
-               ["export", "--out", str(rng), "--from", "2026-12-01",
-                "--to", "2026-12-10"],
-               expect="4 rows (12-01, 12-05 x2, 12-10)",
-               out=["Exported 4 transaction(s)"])
-        empty = self.d.files / f"{self.fmt}-empty.csv"
-        self.a("Export a month without data",
-               ["export", "--out", str(empty), "--month", "2031-01"],
-               expect="0 rows; the file still has a header",
-               out=["Exported 0 transaction(s)"],
-               check=lambda r: None if empty.read_text(
-                   encoding="utf-8").strip() ==
-               "date,type,category,amount,memo,tags" else "header missing")
-        self.a("Refuse to overwrite an existing file",
-               ["export", "--out", str(out), "--month", "2026-11"],
-               exit_code=2, expect="exit 2: already exists",
-               err=["already exists"])
-        self.a("Refuse --month mixed with --from",
-               ["export", "--out", str(self.d.files / "x.csv"), "--month",
-                "2026-12", "--from", "2026-12-01"],
-               exit_code=2, expect="exit 2: cannot be combined",
-               err=["cannot be combined"])
+        self.add(FIRST, "lunch", compact=False)
+        self.s.say("12월 급여와 지출 몇 건, 그리고 지난달(11월) 거래 하나를 "
+                   "더 기록한다.")
+        for answers in MORE:
+            key = {"겨울 장갑": "gloves", "starbucks 케이크": "cake"}.get(
+                answers[4], "")
+            self.add(answers, key)
 
-    @staticmethod
-    def csv_evidence(path: Path, rows: int) -> tuple[str, str | None]:
-        text = path.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        problem = None
-        if lines[0] != "date,type,category,amount,memo,tags":
-            problem = "wrong header"
-        elif len(lines) - 1 != rows:
-            problem = f"{len(lines) - 1} rows, expected {rows}"
-        return text, problem
-
-    # 14 ---------------------------------------------------------------
-
-    def import_csv(self, number: str) -> None:
-        self.d.step(number, "Import transactions from CSV",
-                    "Valid files are imported with new IDs; any invalid "
-                    "row rejects the whole file with line numbers.")
-        good = self.d.files / "import-valid.csv"
-        good.write_text(IMPORT_CSV, encoding="utf-8")
-        bad = self.d.files / "import-invalid.csv"
-        bad.write_text(BAD_IMPORT_CSV, encoding="utf-8")
-        self.d.inspect("Predefined import file (columns reordered, tags "
-                       "omitted, quoted comma)", "2 data rows",
-                       lambda: (IMPORT_CSV, None))
-        self.a("Import the valid file", ["import", "--from", str(good)],
-               expect="imported=2 skipped=0",
-               out=["imported=2 skipped=0"])
-        self.a("Show the imported rows",
-               ["search", "--from", "2027-01-01", "--to", "2027-01-31"],
-               expect="2 rows, memo '점심, 도시락' preserved",
-               out=["점심, 도시락", "2 matching transaction(s)"])
-        self.d.inspect("Predefined invalid file", "4 bad rows after 1 "
-                       "valid row", lambda: (BAD_IMPORT_CSV, None))
-        before = self.d.ledger_digest(self.fmt)
-        self.a("Import the invalid file", ["import", "--from", str(bad)],
-               exit_code=2,
-               expect="exit 2; lines 3-6 reported; the valid row is not "
-                      "imported either (all-or-nothing)",
-               err=["4 invalid row(s)", "line 3:", "line 4:", "line 5:",
-                    "line 6:", "nothing was imported"],
-               check=lambda r: None
-               if self.d.ledger_digest(self.fmt) == before
-               else "ledger changed")
-
-    # 15 ---------------------------------------------------------------
-
-    def invalid_input(self, number: str) -> None:
-        self.d.step(number, "Invalid input and error handling",
-                    "Every error gives a reason and a hint, no traceback, "
-                    "and exit 2 (input) or 1 (storage); nothing is "
-                    "written.")
-        before = self.d.ledger_digest(self.fmt)
-        cases: list[tuple[str, list[str], str]] = [
-            ("Non-positive --limit", ["list", "--limit", "0"],
-             "positive integer"),
-            ("Non-existent calendar date",
-             ["search", "--from", "2026-02-30"], "does not exist"),
-            ("Reversed date range",
-             ["search", "--from", "2026-12-31", "--to", "2026-12-01"],
-             "reversed"),
-            ("Invalid type", ["search", "--type", "spend"],
-             "Invalid type"),
-            ("Invalid month", ["budget", "set", "--month", "2026-13",
-                               "--amount", "1000"], "Invalid month"),
-            ("Non-positive amount", ["budget", "set", "--month", "2026-12",
-                                     "--amount", "0"], "Invalid amount"),
-            ("Update without changes", ["update", "--id", self.ids["T1"]],
-             "No changes"),
-            ("Update a non-existent ID",
-             ["update", "--id", MISSING_ID, "--amount", "1"],
-             "does not exist"),
-            ("Delete a non-existent ID", ["delete", "--id", MISSING_ID],
-             "does not exist"),
-            ("Unknown command", ["transfer"], "invalid choice"),
-        ]
-        for purpose, args, message in cases:
-            self.a(purpose, args, exit_code=2,
-                   expect=f"exit 2: '{message}' plus a hint",
-                   err=[message])
-        self.d.action("Unknown storage format", ["--format", "xml", "list"],
-                      exit_code=2, expect="exit 2: invalid choice",
-                      err=["invalid choice"])
-        self.a("Interactive add: invalid answers are re-prompted, then "
-               "input ends", ["add"],
-               answers=["2026-13-01", "2026-12-24", "spend", "expense",
-                        "미등록", "식비", "1,000"],
-               exit_code=2,
-               expect="4 field errors re-prompted; at end of input exit "
-                      "2 and nothing saved",
-               err=["does not exist", "Invalid type", "not registered",
-                    "Invalid amount", "nothing was saved"])
-        self.d.inspect(
-            "Ledger after all invalid commands", "byte-identical",
-            lambda: ("sha256 unchanged"
-                     if self.d.ledger_digest(self.fmt) == before
-                     else "sha256 CHANGED",
-                     None if self.d.ledger_digest(self.fmt) == before
-                     else "ledger changed"),
+    def listing(self) -> None:
+        self.s.scene(
+            "목록 조회 (정렬 표)",
+            "list는 최신 거래부터 보여 준다. 열 너비는 한글을 2칸으로 "
+            "계산해 맞추고, 금액은 오른쪽 정렬한다. --limit로 보여 줄 "
+            "개수를 정한다.",
         )
-        broken = self.d.base / f"broken-{self.fmt}"
-        self.d.action("Prepare a separate ledger", ["--format", self.fmt,
-                      "category", "add"], answers=["식비"],
-                      data_dir=broken, expect="category added",
-                      out=["Added category"])
-        path = broken / self.fmt / f"transactions.{self.fmt}"
-        with path.open("a", encoding="utf-8", newline="") as handle:
-            handle.write("this line is corrupt\n")
-        self.d.action("Corrupted storage file (a line was damaged by hand)",
-                      ["--format", self.fmt, "list"], exit_code=1,
-                      data_dir=broken,
-                      expect="exit 1: file and line named, repair hint",
-                      err=[f"transactions.{self.fmt}:"])
+        self.s.say("표의 ID는 읽기 쉽도록 앞 8자리만 표시한다 "
+                   "(--full-ids로 전체 표시).")
+        self.s.cmd(["list"])
+        self.s.cmd(["list", "--limit", "3"])
 
-    # 16 ---------------------------------------------------------------
-
-    def recurring(self, number: str) -> None:
-        self.d.step(number, "Register and generate recurring transactions",
-                    "Monthly rules generate one transaction per month; "
-                    "day 31 is clamped to the last day of short months.")
-        self.a("No rules yet", ["recurring", "list"],
-               expect="empty message", out=["No recurring rules"])
-        for key, answers in (
-            ("rent", ["expense", "주거", "650000", "0", "31", "월세",
-                      "fixed"]),
-            ("ott", ["expense", "구독", "9900", "15", "OTT 정기결제",
-                     "subscription"]),
-        ):
-            run = self.a(f"Register rule '{key}'", ["recurring", "add"],
-                         answers=answers,
-                         expect="'Added recurring rule <ID>' (day 0 is "
-                                "re-prompted)" if key == "rent"
-                         else "'Added recurring rule <ID>'",
-                         check=matches(rf"Added recurring rule {UUID}"))
-            found = re.search(rf"Added recurring rule ({UUID})", run.stdout)
-            if found:
-                self.rules[key] = found.group(1)
-        self.a("List rules", ["recurring", "list"],
-               expect="2 rules (days 31 and 15)", out=["2 rule(s)."])
-        self.a("Generate February 2027",
-               ["recurring", "generate", "--month", "2027-02"],
-               expect="created=2 already_existing=0",
-               out=["created=2 already_existing=0"])
-        self.a("Show February 2027",
-               ["search", "--from", "2027-02-01", "--to", "2027-02-28"],
-               expect="rent on 2027-02-28 (clamped from 31), OTT on "
-                      "2027-02-15",
-               check=matches(r"2027-02-28 +expense +주거 +650,000.*\n"
-                             r".*2027-02-15 +expense +구독 +9,900"))
-
-    # 17 ---------------------------------------------------------------
-
-    def recurring_duplicates(self, number: str) -> None:
-        self.d.step(number, "Recurring duplicate prevention",
-                    "Re-generation skips existing occurrences; a deleted "
-                    "occurrence is recreated with the same ID; rules "
-                    "protect their categories.")
-        self.a("Generate February 2027 again",
-               ["recurring", "generate", "--month", "2027-02"],
-               expect="created=0 already_existing=2",
-               out=["created=0 already_existing=2"])
-        run = self.d.cli(["--format", self.fmt, "search", "--from",
-                          "2027-02-28", "--to", "2027-02-28"])
-        rent_id = run.ids()[0] if run.ids() else MISSING_ID
-        self.a("Delete the generated rent occurrence",
-               ["delete", "--id", rent_id], expect="deleted",
-               out=[f"Deleted transaction {rent_id}"])
-        self.a("Generate February 2027 once more",
-               ["recurring", "generate", "--month", "2027-02"],
-               expect="created=1 already_existing=1",
-               out=["created=1 already_existing=1"])
-        self.a("The recreated occurrence has the same deterministic ID",
-               ["search", "--from", "2027-02-28", "--to", "2027-02-28"],
-               expect=f"ID {rent_id}", out=[rent_id])
-        self.a("Register category 보험", ["category", "add"],
-               answers=["보험"], expect="added", out=["Added category"])
-        run = self.a("Register a rule on 보험", ["recurring", "add"],
-                     answers=["expense", "보험", "50000", "10", "", ""],
-                     expect="rule added",
-                     check=matches(rf"Added recurring rule {UUID}"))
-        found = re.search(rf"Added recurring rule ({UUID})", run.stdout)
-        insurance = found.group(1) if found else MISSING_ID
-        self.a("Category used only by a rule is protected",
-               ["category", "remove"], answers=["보험"], exit_code=2,
-               expect="exit 2: used by recurring rules",
-               err=["used by recurring rules"])
-        self.a("Remove that rule", ["recurring", "remove", "--id",
-                                    insurance],
-               expect="removed; generated transactions kept",
-               out=["Removed recurring rule"])
-        self.a("Now the category can be removed", ["category", "remove"],
-               answers=["보험"], expect="removed",
-               out=["Removed category '보험'"])
-        self.a("Remove the rent rule", ["recurring", "remove", "--id",
-                                        self.rules["rent"]],
-               expect="removed", out=["Removed recurring rule"])
-        self.a("Its generated transaction is kept",
-               ["search", "--category", "주거"], expect="1 row on 2027-02-28",
-               out=["2027-02-28", "1 matching transaction(s)"])
-
-    # 18 ---------------------------------------------------------------
-
-    def backup(self, number: str) -> None:
-        self.d.step(number, "Create and inspect timestamped backups",
-                    "A snapshot of all four files is published under "
-                    "backups/<format>/; later backups never overwrite "
-                    "earlier ones.")
-        first = self.a("Create a backup", ["backup"],
-                       expect="'Backup created: …/backups/"
-                              f"{self.fmt}/<timestamp>' with 4 files",
-                       out=[f"backups{os.sep}{self.fmt}", "4 file(s)"])
-        path1 = self.backup_path(first)
-        self.d.inspect("Compare the snapshot with the live files",
-                       "every file byte-identical",
-                       lambda: self.compare_backup(path1))
-        snapshot = self.digest_dir(path1)
-        second = self.a("Create a second backup", ["backup"],
-                        expect="a different timestamped directory",
-                        out=["Backup created"])
-        path2 = self.backup_path(second)
-        self.d.inspect(
-            "Both snapshots exist; the first is unchanged",
-            "two directories, first snapshot hash unchanged",
-            lambda: (f"{path1.name}\n{path2.name}",
-                     None if path1 != path2
-                     and self.digest_dir(path1) == snapshot
-                     else "snapshot overwritten"),
+    def search(self) -> None:
+        self.s.scene(
+            "검색",
+            "search는 주어진 조건을 모두 만족하는 거래만 보여 준다. "
+            "기간은 양 끝 날짜를 포함하고, --q는 메모를 대소문자 구분 "
+            "없이 찾으며, --tag는 태그 하나와 정확히 일치해야 한다.",
         )
+        self.s.say("카테고리로 찾기")
+        self.s.cmd(["search", "--category", "카페"])
+        self.s.say("메모 키워드: 대문자로 찾아도 'Starbucks'와 "
+                   "'starbucks'가 모두 나온다.")
+        self.s.cmd(["search", "--q", "STARBUCKS"])
+        self.s.say("태그로 찾기")
+        self.s.cmd(["search", "--tag", "주말"])
+        self.s.say("조건 조합: 12월 첫 10일의 지출")
+        self.s.cmd(["search", "--from", "2026-12-01", "--to", "2026-12-10",
+                    "--type", "expense"])
+        self.s.say("일치하는 거래가 없을 때")
+        self.s.cmd(["search", "--q", "여행"])
 
-    def backup_path(self, run: Run) -> Path:
-        found = re.search(r"Backup created: (.+)", run.stdout)
-        return Path(found.group(1).strip()) if found else self.d.base
-
-    def compare_backup(self, path: Path) -> tuple[str, str | None]:
-        lines, problem = [], None
-        for name in LEDGER_FILES:
-            live = self.d.data / self.fmt / f"{name}.{self.fmt}"
-            copy = path / live.name
-            same = copy.exists() and copy.read_bytes() == live.read_bytes()
-            lines.append(f"{live.name:<20} {live.stat().st_size:>5} bytes "
-                         f" identical={same}")
-            if not same:
-                problem = f"{live.name} differs"
-        return "\n".join(lines), problem
-
-    @staticmethod
-    def digest_dir(path: Path) -> str:
-        digest = hashlib.sha256()
-        for item in sorted(path.iterdir()) if path.is_dir() else []:
-            digest.update(item.name.encode() + item.read_bytes())
-        return digest.hexdigest()
-
-    # 19 ---------------------------------------------------------------
-
-    def persistence(self, number: str) -> None:
-        self.d.step(number, "Persistence across independent executions",
-                    "Each command below is a new process that reads only "
-                    "what earlier processes stored.")
-        self.a("List transactions", ["list"],
-               expect="11 transactions: 7 December rows, 2 imported "
-                      "January rows and 2 generated February rows (the "
-                      "rent occurrence outlived its rule)",
-               out=["11 transaction(s) shown"], check=dates_descending)
-        self.a("List categories", ["category", "list"],
-               expect="식비 교통 월급 주거 구독",
-               out=["5 category(ies)."],
-               check=matches(r"^식비\n교통\n월급\n주거\n구독\n"))
-        self.a("Get the December budget",
-               ["budget", "get", "--month", "2026-12"],
-               expect="100,000 KRW", out=["100,000 KRW"])
-        self.a("List recurring rules", ["recurring", "list"],
-               expect="1 rule (OTT)", out=["1 rule(s).", "구독"])
-
-
-# -- cross-backend steps ---------------------------------------------------
-
-
-def interoperability(demo: Demo) -> None:
-    demo.step("21", "JSONL-to-CSV and CSV-to-JSONL interoperability",
-              "The interchange CSV moves transactions between the two "
-              "independent backends; new IDs are assigned on import.")
-    interop = demo.base / "interop"
-    full = ["--from", "2000-01-01", "--to", "2099-12-31"]
-    for source, target in (("jsonl", "csv"), ("csv", "jsonl")):
-        exported = demo.files / f"from-{source}.csv"
-        demo.action(f"Export the whole {source} ledger",
-                    ["--format", source, "export", "--out", str(exported),
-                     *full],
-                    expect="11 rows exported",
-                    out=["Exported 11 transaction(s)"])
-        for name in ("식비", "교통", "월급", "주거", "구독"):
-            demo.action(f"Register {name} in a fresh {target} ledger",
-                        ["--format", target, "category", "add"],
-                        answers=[name], data_dir=interop,
-                        expect="added", out=["Added category"])
-        demo.action(f"Import into the {target} ledger",
-                    ["--format", target, "import", "--from", str(exported)],
-                    data_dir=interop, expect="imported=11 skipped=0",
-                    out=["imported=11 skipped=0"])
-        back = demo.files / f"{source}-via-{target}.csv"
-        demo.action(f"Export again from the {target} ledger",
-                    ["--format", target, "export", "--out", str(back),
-                     *full],
-                    data_dir=interop, expect="11 rows exported",
-                    out=["Exported 11 transaction(s)"])
-
-        def same_rows(a: Path = exported, b: Path = back
-                      ) -> tuple[str, str | None]:
-            rows_a = sorted(a.read_text(encoding="utf-8").splitlines())
-            rows_b = sorted(b.read_text(encoding="utf-8").splitlines())
-            text = (f"{a.name}: {len(rows_a) - 1} rows\n"
-                    f"{b.name}: {len(rows_b) - 1} rows\n"
-                    f"identical rows: {rows_a == rows_b}")
-            return text, None if rows_a == rows_b else "rows differ"
-
-        demo.inspect(f"Compare {source} export with the {target} "
-                     "round trip", "same rows (IDs are not exported)",
-                     same_rows)
-
-        def fresh_ids(src: str = source, dst: str = target
-                      ) -> tuple[str, str | None]:
-            original = set(demo.cli(["--format", src, "list"]).ids())
-            copied = set(demo.cli(["--format", dst, "list"],
-                                  data_dir=interop).ids())
-            shared = original & copied
-            return (f"{src} IDs: {len(original)}, {dst} IDs: "
-                    f"{len(copied)}, shared: {len(shared)}",
-                    None if not shared else "IDs were copied")
-
-        demo.inspect("Imported rows received new IDs", "no shared IDs",
-                     fresh_ids)
-
-
-def internal_tests(demo: Demo, formats: Sequence[str]) -> None:
-    demo.step("22", "Internal requirements and final verification",
-              "Lazy generator evaluation and atomic-write recovery are "
-              "not visible in CLI output, so the automated tests that "
-              "prove them are executed here.")
-    for title, patterns in INTERNAL_TESTS.items():
-        names: list[str] = []
-        for pattern in patterns:
-            variants = [pattern.replace("{F}", fmt.capitalize())
-                        for fmt in formats] if "{F}" in pattern \
-                else [pattern]
-            names.extend(v for v in variants if v not in names)
-        completed = subprocess.run(
-            [sys.executable, "-m", "unittest", "-v", *names],
-            capture_output=True, text=True, encoding="utf-8",
-            env=demo.env, cwd=ROOT, timeout=600,
+    def edit(self) -> None:
+        self.s.scene(
+            "수정과 삭제",
+            "update는 지정한 필드만 바꾸고 나머지 필드와 ID는 그대로 "
+            "둔다. delete는 ID로 거래 하나를 지운다. ID는 list나 "
+            "search 결과에서 확인한다.",
         )
-        log = completed.stderr
-        record = demo.report.current
-        record.actions += 1
-        lines = [line for line in log.splitlines()
-                 if line.endswith(("... ok", "... FAIL", "... ERROR"))
-                 or line.startswith(("Ran ", "OK", "FAILED"))]
-        demo.p.show()
-        demo.p.show(f"- {title}")
-        demo.p.show("  Command: python -m unittest -v " +
-                    textwrap.shorten(" ".join(names), 60))
-        demo.p.block("Test results", "\n".join(
-            line.replace("tests.", "") for line in lines))
-        demo.p.show("  Expected: every selected test passes")
-        demo.p.show(f"  Observed exit code: {completed.returncode}")
-        ran = re.search(r"Ran (\d+) test", log)
-        if completed.returncode == 0 and ran and int(ran.group(1)) > 0:
-            demo.p.show("  Result: PASS")
-        else:
-            record.status = "FAIL"
-            record.failures.append(f"{title}: unittest failed")
-            demo.p.show("  Result: FAIL (unexpected)")
+        gloves, cake = self.ids["gloves"], self.ids["cake"]
+        self.s.say(f"장갑({short_id(gloves)})을 할인가로 고친다.")
+        self.s.cmd(["update", "--id", gloves, "--amount", "79000",
+                    "--memo", "겨울 장갑 (할인)"])
+        self.s.say(f"케이크({short_id(cake)}) 거래를 지운다.")
+        self.s.cmd(["delete", "--id", cake])
+        self.s.cmd(["search", "--category", "카페"])
 
+    def budget(self) -> None:
+        self.s.scene(
+            "예산과 월 요약",
+            "월 예산을 정하면 summary가 수입·지출·잔액, 지출이 큰 "
+            "카테고리 순위와 함께 예산 사용률을 보여 준다. 지출이 예산을 "
+            "넘으면 경고한다.",
+        )
+        self.s.cmd(["budget", "set", "--month", "2026-12",
+                    "--amount", "300000"])
+        self.s.cmd(["budget", "get", "--month", "2026-12"])
+        self.s.cmd(["summary", "--month", "2026-12"])
+        self.s.say("노트북 가방(120,000원)을 사면 예산을 넘는다.")
+        self.add(LAPTOP_BAG)
+        self.s.cmd(["summary", "--month", "2026-12", "--top", "3"])
 
-def summary(demo: Demo, keep: bool) -> int:
-    report = demo.report
-    p = demo.p
-    p.show()
-    p.show(RULE)
-    p.show("FINAL VERIFICATION SUMMARY")
-    p.show(RULE)
-    p.show(f"{'Step':<6} {'Status':<8} {'Actions':>7} {'Exp.fail':>8}  "
-           "Feature")
-    p.show(THIN)
-    for step in report.steps:
-        p.show(f"{step.number:<6} {step.status:<8} {step.actions:>7} "
-               f"{step.expected_failures:>8}  "
-               f"{textwrap.shorten(step.title, 46)}")
-    actions = sum(s.actions for s in report.steps)
-    expected = sum(s.expected_failures for s in report.steps)
-    unexpected = report.unexpected()
-    skipped = [s.number for s in report.steps if s.status == "SKIPPED"]
-    p.show(THIN)
-    p.show(f"Assertions: {actions}   expected failures demonstrated: "
-           f"{expected}   unexpected failures: {len(unexpected)}")
-    if skipped:
-        p.show(f"Skipped steps: {', '.join(skipped)} (single backend "
-               "selected)")
-    for failure in unexpected:
-        p.show(f"  !! {failure}")
-    if not keep:
-        p.show("Demo data removed (use --keep-data to inspect it).")
-    p.show(f"OVERALL: {'PASS' if not unexpected else 'FAIL'}")
-    return 1 if unexpected else 0
+    def recurring(self) -> None:
+        self.s.scene(
+            "반복 거래 (보너스)",
+            "매달 같은 날 생기는 거래를 규칙으로 등록하고, 원하는 달에 "
+            "한 번에 만든다. 31일 규칙은 짧은 달에 말일로 보정되고, 같은 "
+            "달을 다시 생성해도 중복이 생기지 않는다.",
+        )
+        self.s.ask(["recurring", "add"],
+                   ["expense", "주거", "650000", "31", "월세", "고정비"])
+        self.s.ask(["recurring", "add"],
+                   ["expense", "문화", "13900", "15", "OTT 구독", "구독"],
+                   compact=True)
+        self.s.cmd(["recurring", "list"])
+        self.s.cmd(["recurring", "generate", "--month", "2027-02"])
+        self.s.say("2월은 28일까지이므로 월세가 2월 28일에 생성된다.")
+        self.s.cmd(["search", "--from", "2027-02-01", "--to", "2027-02-28"])
+        self.s.say("같은 달을 다시 생성하면 새로 만들지 않는다.")
+        self.s.cmd(["recurring", "generate", "--month", "2027-02"])
 
+    def csv(self) -> None:
+        self.s.scene(
+            "CSV 내보내기와 가져오기",
+            "export는 한 달(--month) 또는 기간(--from/--to)의 거래를 "
+            "UTF-8 CSV로 새로 만든다. import는 CSV 전체를 먼저 검증한 뒤 "
+            "모든 행을 새 ID로 한 번에 추가한다.",
+        )
+        out = self.files / "2026-12.csv"
+        self.s.cmd(["export", "--month", "2026-12", "--out", str(out)])
+        self.s.file(out, 4)
+        bank = self.files / "bank.csv"
+        bank.write_text(BANK_CSV, encoding="utf-8")
+        self.s.say("은행 앱에서 받은 CSV를 가져온다.")
+        self.s.file(bank)
+        self.s.cmd(["import", "--from", str(bank)])
+        self.s.cmd(["list", "--limit", "4"])
 
-# -- entry point -----------------------------------------------------------
+    def backup(self) -> None:
+        self.s.scene(
+            "백업 (보너스)",
+            "backup은 현재 장부의 파일 4개를 시각이 이름인 새 디렉토리에 "
+            "복사한다. 실행할 때마다 새 스냅샷이 생기고, 이전 스냅샷은 "
+            "바뀌지 않는다.",
+        )
+        self.s.cmd(["backup"])
+        folder = self.base / "backups" / self.s.fmt
+        self.s.shell(f"ls {folder}",
+                     *(p.name for p in sorted(folder.iterdir())))
 
+    def convert(self) -> None:
+        self.s.scene(
+            "저장 형식 변환과 저장 파일",
+            f"장부는 형식마다 독립적이다 ($DEMO/{self.s.fmt}/, "
+            f"$DEMO/{self.other}/). convert는 현재 장부의 거래·카테고리·"
+            "예산·반복 규칙을 ID 그대로 다른 형식으로 복사한다.",
+        )
+        folder = self.base / self.s.fmt
+        self.s.file(folder / f"transactions.{self.s.fmt}", 2)
+        self.s.cmd(["convert", "--to", self.other])
+        self.s.file(self.base / self.other / f"transactions.{self.other}",
+                    3)
+        self.s.say(f"--format {self.other}로 변환된 장부를 읽으면 요약이 "
+                   "같다.")
+        mine = self.s.run(["summary", "--month", "2026-12"])
+        theirs = self.s.cmd(["summary", "--month", "2026-12"],
+                            fmt=self.other, quiet=True)
+        same = mine.output == theirs.output
+        print(f"    {self.s.fmt} 요약과 {self.other} 요약: "
+              + ("동일" if same else "다름"))
+        if not same:
+            self.s.surprises.append("converted summary differs")
 
-def help_step(demo: Demo) -> None:
-    demo.step("1", "Application help",
-              "Every command documents itself with --help; help never "
-              "creates or reads ledger files.")
-    demo.action("Root help", ["--help"],
-                expect="usage with all commands, exit 0",
-                out=["usage:", "recurring", "backup", "import", "export"])
-    for route in (["add"], ["search"], ["summary"], ["recurring",
-                                                     "generate"]):
-        demo.action(f"Help for '{' '.join(route)}'", [*route, "--help"],
-                    expect="usage text, exit 0", out=["usage:"])
-    demo.inspect("Data directory after help", "not created",
-                 lambda: (f"exists: {demo.data.exists()}",
-                          "help created data" if demo.data.exists()
-                          else None))
+    def errors(self) -> None:
+        self.s.scene(
+            "오류 처리",
+            "잘못된 입력은 프로그램을 멈추지 않는다. 대화형 입력은 이유를 "
+            "알려 주고 같은 항목을 다시 묻는다. 명령 인자의 오류는 "
+            "'error:'(원인)와 'hint:'(해결 방법)를 출력하고 종료 코드 2로 "
+            "끝난다. 어느 경우든 데이터는 바뀌지 않는다.",
+        )
+        self.s.say("없는 날짜, 잘못된 유형, 미등록 카테고리, 쉼표가 든 "
+                   "금액을 차례로 입력한다.")
+        self.add(["2026-13-01", "2026-12-28", "spend", "expense", "술집",
+                  "식비", "12,000", "12000", "야식", ""], compact=False)
+        self.s.say("명령 인자 오류")
+        self.s.cmd(["summary", "--month", "2026-13"], exit_code=2)
+        self.s.cmd(["delete", "--id", MISSING_ID], exit_code=2)
+        self.s.ask(["category", "remove"], ["식비"], exit_code=2)
+        self.s.say("CSV에 잘못된 행이 하나라도 있으면 아무것도 가져오지 "
+                   "않는다.")
+        bad = self.files / "bad.csv"
+        bad.write_text(BAD_CSV, encoding="utf-8")
+        self.s.cmd(["import", "--from", str(bad)], exit_code=2)
+        self.s.say("이미 있는 파일은 덮어쓰지 않는다.")
+        self.s.cmd(["export", "--month", "2026-12",
+                    "--out", str(self.files / "2026-12.csv")], exit_code=2)
+
+    def safe_save(self) -> None:
+        self.s.scene(
+            "안전한 저장 (보너스: 원자적 저장)",
+            "모든 저장은 같은 디렉토리의 임시 파일에 먼저 쓰고 한 번에 "
+            "교체하므로, 실패해도 파일이 반쯤 쓰인 채 남지 않는다. 저장 "
+            "전에 쓰기 권한도 검사해 읽기 전용 장부는 수정을 거부한다.",
+        )
+        tx = self.base / self.s.fmt / f"transactions.{self.s.fmt}"
+        if not posix_permissions():
+            self.s.say("이 환경(Windows 또는 root)에서는 권한 비트 시연을 "
+                       "건너뛴다.")
+            return
+        before = digest(tx)
+        self.s.shell(f"chmod 444 {tx}")
+        os.chmod(tx, 0o444)
+        try:
+            self.add(["2026-12-30", "expense", "식비", "7000", "간식", ""],
+                     exit_code=1)
+            self.s.say("읽기는 그대로 가능하다.")
+            self.s.cmd(["list", "--limit", "2"])
+        finally:
+            os.chmod(tx, 0o600)
+        self.s.shell(f"chmod 600 {tx}")
+        after = digest(tx)
+        print(f"    파일 해시 전 {before} / 후 {after} → "
+              + ("변경 없음" if before == after else "변경됨"))
+        if before != after:
+            self.s.surprises.append("read-only ledger changed")
+        temps = [p.name for p in tx.parent.iterdir()
+                 if p.name.endswith(".tmp")]
+        print("    남은 임시 파일: " + (", ".join(temps) or "없음"))
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python3 scripts/demo.py",
-        description="Run the Consol-Budget end-to-end demonstration "
-        "through the real CLI in an isolated temporary directory.",
+        description="Present every budget_app feature as one scenario "
+        "through the real CLI in a temporary directory.",
     )
-    parser.add_argument("--format", choices=("jsonl", "csv", "all"),
-                        default="all",
-                        help="backend(s) to demonstrate (default: all)")
+    parser.add_argument("--format", choices=("jsonl", "csv"),
+                        default="jsonl",
+                        help="ledger to start with (default: jsonl)")
     parser.add_argument("--pause", action="store_true",
-                        help="wait for Enter before each step")
+                        help="wait for Enter before each scene")
     parser.add_argument("--keep-data", action="store_true",
                         help="keep the generated data and print its path")
+    parser.add_argument("--full-ids", action="store_true",
+                        help="show full UUIDs instead of 8 characters")
+    parser.add_argument("--no-color", action="store_true",
+                        help="plain output without ANSI colors")
     return parser.parse_args(argv)
 
 
@@ -1221,37 +365,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    formats = list(FORMATS) if args.format == "all" else [args.format]
     base = Path(tempfile.mkdtemp(prefix="consol-budget-demo-"))
-    presenter = Presenter(args.pause)
-    demo = Demo(base, presenter, Report())
-    presenter.show(RULE)
-    presenter.show("Consol-Budget end-to-end demonstration")
-    presenter.show(f"Python {sys.version.split()[0]}   backends: "
-                   f"{', '.join(formats)}   data: $DEMO = {base}")
-    presenter.show("'budget' below stands for: python -m budget_app "
-                   "--data-dir $DEMO/data")
-    presenter.show(RULE)
+    style = Style(color_wanted(args.no_color))
+    show = Show(base, style, pause=args.pause, full_ids=args.full_ids,
+                fmt=args.format)
+    print(style.title("Consol-Budget 시연 — 코디의 12월 가계부"))
+    print(f"  데이터: 새 임시 디렉토리 $DEMO = {base}")
+    print("  'budget'은 python -m budget_app --data-dir $DEMO 를 줄인 "
+          "표기이다.")
     code = 1
     try:
-        help_step(demo)
-        Scenario(demo, formats[0]).run()
-        if len(formats) > 1:
-            Scenario(demo, formats[1], prefix="20.").run()
-            interoperability(demo)
-        else:
-            demo.skip("20", "Repeat with the alternative backend",
-                      "only one backend selected (use --format all)")
-            demo.skip("21", "JSONL/CSV interoperability",
-                      "requires both backends (use --format all)")
-        internal_tests(demo, formats)
-        code = summary(demo, args.keep_data)
+        Scenario(show, base).run()
+        code = show.finish(RECAP)
     except KeyboardInterrupt:
-        presenter.show("\nInterrupted.")
+        print("\n중단했다.")
         code = 130
     finally:
         if args.keep_data:
-            presenter.show(f"Demo data kept at: {base}")
+            print(f"  시연 데이터 보존 위치: {base}")
         else:
             shutil.rmtree(base, ignore_errors=True)
     return code

@@ -1,143 +1,176 @@
-# End-to-end demonstration
+# 시연 안내
 
-`scripts/demo.py` walks through every mandatory and bonus feature of the
-B2-1 mission in one scenario. It runs the real `budget_app` CLI as a
-subprocess (`python -m budget_app --data-dir … --format …`) and never calls
-the service layer directly. Each output line comes from a real CLI run.
+평가자에게 budget_app의 기능과 동작을 보여 주기 위한 시연 스크립트 두 가지를
+설명한다. 기능별 단언과 PASS/FAIL 판정은 시연에서 빼고 별도의 검증
+스크립트([validation.md](validation.md))로 옮겼다.
 
-Requirements: Python 3.10+ and the standard library only. Nothing has to
-be installed. The script sets `PYTHONPATH=src` for its child processes.
+| 스크립트 | 내용 | 소요 시간 |
+| --- | --- | --- |
+| `scripts/demo.py` | 한 사용자의 12월 가계부 시나리오로 모든 기능을 차례로 시연 | 약 5초 |
+| `scripts/demo_dummy.py` | 고정 시드 더미 데이터로 월별 분석·검색·변환·대용량 처리를 시연 | 약 10초 |
 
-## Running it
+## 공통 사항
+
+- **실제 CLI 실행**: 모든 명령을 `python -m budget_app`의 새 프로세스로
+  실행한다. 화면의 출력은 사용자가 터미널에서 보는 것과 같다 (표준 출력과 표준
+  오류를 실행 순서대로 합쳐 보인다)
+- **데이터 격리**: 새 임시 디렉토리(`$DEMO`)만 사용하며 `database/`는 건드리지
+  않는다. 종료 시 삭제하고, `--keep-data`를 주면 보존하고 위치를 출력한다
+- **화면 구성**: 장면마다 `[번호/전체] 제목`, 한두 줄 설명, 명령(`$ budget …`),
+  실제 출력 순서로 보인다. `budget`은 `python -m budget_app --data-dir $DEMO`를
+  줄인 표기이다
+- **대화형 입력**: 처음 실행하는 대화형 명령은 프롬프트 뒤에 입력값을 붙여
+  보인다. 같은 명령을 반복할 때는 `입력: a / b / c` 한 줄로 줄인다
+- **가독성**: 표의 UUID는 앞 8자리만 보이며(`3a656630…`), 열 정렬은
+  유지한다. 터미널에서는 제목·명령·입력·오류를 색으로 구분한다
+- **결과 확인**: 단언 내용은 출력하지 않는다. 각 명령의 종료 코드만 조용히
+  확인하며, 예상과 다르면 `!!` 줄과 마지막 요약에 표시하고 종료 코드 1을
+  반환한다
+
+| 옵션 | 효과 |
+| --- | --- |
+| `--pause` | 장면마다 Enter를 기다린다 (발표용) |
+| `--format {jsonl,csv}` | 처음 사용할 저장 방식 (기본 `jsonl`, 변환은 다른 쪽으로) |
+| `--keep-data` | 임시 데이터를 보존하고 위치를 출력한다 |
+| `--full-ids` | UUID 전체를 보인다 |
+| `--no-color` | 색 없이 출력한다 (`NO_COLOR` 환경 변수도 같은 효과) |
+
+종료 코드는 `0`(모든 명령이 예상대로 끝남), `1`(예상과 다른 결과 있음),
+`2`(잘못된 옵션), `130`(Ctrl-C)이다.
+
+## 시나리오 시연 (`scripts/demo.py`)
 
 ```bash
-python3 scripts/demo.py                  # both backends + interoperability
-python3 scripts/demo.py --format jsonl   # JSONL only (steps 20-21 skipped)
-python3 scripts/demo.py --format csv     # CSV only (steps 20-21 skipped)
-python3 scripts/demo.py --pause          # wait for Enter before each step
-python3 scripts/demo.py --keep-data      # keep the data and print its path
-python3 scripts/demo.py --help
+python3 scripts/demo.py --pause
 ```
 
-| Option | Default | Effect |
+사용자 '코디'가 12월 가계부를 쓰는 이야기로 13개 장면을 차례로 보인다. 날짜와
+입력값은 모두 고정되어 있어 매번 같은 결과가 나온다 (ID와 백업 시각만 다름).
+
+| 장면 | 보여 주는 기능 | 핵심 장면 |
 | --- | --- | --- |
-| `--format {jsonl,csv,all}` | `all` | The backend(s) to demonstrate. `all` runs the scenario on JSONL, repeats it on CSV (step 20), then cross-imports (step 21). |
-| `--pause` | off | Waits for Enter before each step. Without it, the demo runs with no interaction. If stdin closes, the demo stops pausing and carries on. |
-| `--keep-data` | off | Keeps the temporary directory and prints `Demo data kept at: <path>`. Without it, the directory is deleted at exit. |
+| 1. 시작하기 | `--version`, `--help` | 전체 명령 목록 |
+| 2. 카테고리 등록 | `category add`, `category list` | 등록된 카테고리만 거래에 사용 |
+| 3. 거래 기록 | `add` (대화형) | 프롬프트 순서, 기본 날짜, 한글 메모, 쉼표 태그 |
+| 4. 목록 조회 | `list`, `--limit` | 최신순 정렬 표, 한글 폭을 고려한 열 정렬 |
+| 5. 검색 | `search` | 카테고리, 대소문자 무시 키워드, 태그, 기간+유형 조합, 결과 없음 |
+| 6. 수정과 삭제 | `update`, `delete` | 지정 필드만 변경, ID 유지 |
+| 7. 예산과 월 요약 | `budget set/get`, `summary` | 사용률 78.3% → 지출 추가 후 118.3%와 초과 경고 |
+| 8. 반복 거래 (보너스) | `recurring add/list/generate` | 31일 규칙이 2월 28일로 보정, 재생성 시 중복 없음 |
+| 9. CSV 입출력 | `export`, `import` | 월 단위 내보내기, 은행 CSV 가져오기 |
+| 10. 백업 (보너스) | `backup` | 타임스탬프 스냅샷 디렉토리 |
+| 11. 형식 변환 | `convert` | JSONL·CSV 저장 파일 모양, 변환 후 요약 동일 |
+| 12. 오류 처리 | 대화형 재입력, 인자 오류 | `error:`/`hint:`, 종료 코드 2, 잘못된 CSV는 전부 거부 |
+| 13. 안전한 저장 (보너스) | 원자적 저장, 쓰기 권한 검사 | 읽기 전용 장부 저장 거부(종료 코드 1), 해시 동일, 임시 파일 없음 |
 
-Exit codes: `0` means every assertion passed. `1` means at least one
-assertion failed unexpectedly. `130` means the demo was interrupted
-(Ctrl-C). The temporary data is deleted in every case unless you pass
-`--keep-data`.
+마지막에 장면별 기능 요약과 실행한 명령 수를 보인다.
 
-## Data isolation and reproducibility
-
-- All data lives in a new `tempfile.mkdtemp(prefix="consol-budget-demo-")`
-  directory. The script always passes `--data-dir`, so it never touches
-  the default `database/` directory.
-- Under that directory, each backend gets a `data` ledger, a `files` folder
-  for CSV exports and imports, and a `broken-<fmt>` ledger that is
-  corrupted on purpose. The interoperability step uses a separate
-  `interop` directory, which holds one fresh ledger per format.
-- All transactions, categories, CSV files and interactive answers are
-  hard-coded in the script. Every date is explicit, so the result does not
-  depend on today's date.
-- Transaction and recurring-rule IDs are random UUIDs. The demo reads them
-  from the CLI output (`Added transaction <id>`, `Added recurring rule
-  <id>`) and passes them to later `update`, `delete` and `recurring remove`
-  calls. Two runs give the same output except for those IDs and the
-  backup timestamps.
-- A check does not depend on the order of two rows that share a date. The
-  app sorts those by ID, so the demo compares their IDs instead.
-
-## What each step shows
-
-Each action prints the following:
-
-- The step number and feature.
-- The purpose.
-- The exact CLI command, with the temporary path shown as `$DEMO`.
-- Any interactive input, as a prompt → answer transcript.
-- The real stdout and stderr.
-- The expected result.
-- The observed exit code.
-- A verdict: `PASS`, `PASS (expected failure, exit N)` or
-  `FAIL (unexpected)`.
-
-Each check covers the following:
-
-- The exit code.
-- Strings that must or must not appear in stdout and stderr.
-- That no `Traceback` appears.
-- That every nonzero exit prints an `error:` line and a `hint:` line.
-- Any step-specific check, such as ordering, IDs or comparing bytes.
-
-An **expected failure** is an action designed to be rejected. It passes
-only when the CLI rejects it with the exit code and message given. An
-**unexpected failure** is any check that does not hold. Every unexpected
-failure is listed again at the end, marked `!!`.
-
-| Step | Feature | Highlights | Matrix |
-| --- | --- | --- | --- |
-| 1 | Help | Root help and four subcommand helps. Help never creates the data directory. | M02 |
-| 2 | Empty ledger | An empty list, and the "no categories" guidance. | M05 M06 |
-| 3 | Categories | Add six categories, reject a duplicate, list them. | M15 |
-| 4 | Add transactions | Eight fixed transactions, each typed into the interactive `add` prompts. Covers commas and quotes in memos, Korean text, tags, and dates across Nov/Dec/Jan. | M03 M04 M07 |
-| 5 | Listing | Shows the latest first, and that `--limit` cuts the list. | M08 B03 |
-| 6 | Search | Month, date range, type, category, memo keyword (case-insensitive), tag, combined filters, and a search with no match. | M09 |
-| 7 | Summary | December income, expense and balance. A ranking with a tie. An empty month, and a month with no expenses. | M13 |
-| 8 | Budgets | Set a budget, replace it, read it back. A month with no budget. | M14 |
-| 9 | Budget usage | 86.6% with no warning. Exactly 100.0% with no warning. 103.9% with the overspending warning. | M14 |
-| 10 | Update | Amount, memo, date and clearing tags. The list order follows the new date. | M10 M12 |
-| 11 | Delete | Delete by the captured ID. Deleting it a second time is rejected. | M11 M12 |
-| 12 | Category removal | An unused category is removed. A category in use is protected. | M15 |
-| 13 | Export CSV | Month and date-range exports. An empty month gives a header-only file. Refuses to overwrite a file or combine incompatible options. | M17 M18 |
-| 14 | Import CSV | Imports a file with reordered columns. A file with bad rows is rejected whole, with line numbers. | M16 M18 |
-| 15 | Invalid input | 10 bad commands, a bad `--format` and an interactive session that re-prompts and then hits EOF. A corrupted ledger fails with exit 1 and no traceback. | M04 M20 |
-| 16 | Recurring | A rule for day 31, clamped to Feb 28, and a second rule for day 15. Generates one month. | B02 |
-| 17 | No duplicates | A second generation creates nothing. A deleted occurrence comes back with the same ID. Rules protect their category, and a rule's transactions outlive it. | B02 |
-| 18 | Backups | Two timestamped backups whose bytes match the live files. The first snapshot does not change. | B01 |
-| 19 | Persistence | New processes see the same 11 transactions, 5 categories, budget and rule. | M05 M06 |
-| 20 | Other backend | Steps 2-19 again on CSV (numbered 20.2-20.19). | M06 |
-| 21 | Interoperability | Export each whole ledger and import it into a fresh ledger of the other format. The rows match and every ID is new. | M18 |
-| 22 | Internal checks + summary | Runs the unit tests named below, then prints the summary table. | M08 M09 M12 M19 B04 |
-
-## Requirements checked by automated tests
-
-CLI output alone cannot prove some properties. Step 22 runs the matching
-tests from the suite with `python -m unittest -v` and shows their output:
-
-- **Lazy evaluation (generators).** Covers storage iteration, `list`
-  reading at most `--limit` records, `search` yielding before the end of
-  the file and stopping after `--from`, `summary` stopping before older
-  months, and table paging.
-- **Atomic writes and failure recovery.** Covers `tests.test_atomic`,
-  hardened temp-file handling, a failed `os.replace` keeping the original,
-  failed commits and imports keeping the ledger, and a failed backup
-  publishing nothing.
-- **The error-mapping decorator.** Covers `CliErrorsDecoratorTests`.
-
-For a single-backend run, only that backend's tests run. Run
-`python3 scripts/check.py` for the full suite (241 tests).
-
-## Example (abridged)
+### 출력 예시 (일부)
 
 ```text
-STEP 9: Budget usage and overspending warning
-Purpose: Summary shows usage; a warning appears only when expense exceeds the budget.
-Requirements: M14
-- Overspending
-  Command: budget --data-dir $DEMO/data --format jsonl summary --month 2026-12
-  stdout:
-    | ...
-    | Remaining   -3,900
-    | Budget usage: 103.9%
-    | WARNING: expenses exceed the budget by 3,900 KRW.
-  Expected: usage 103.9% and a WARNING line
-  Observed exit code: 0
-  Result: PASS
-...
-Assertions: 231   expected failures demonstrated: 42   unexpected failures: 0
-Demo data removed (use --keep-data to inspect it).
-OVERALL: PASS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ [3/13] 거래 기록
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  add는 날짜·유형·카테고리·금액·메모·태그를 차례로 묻는다. 날짜의 [ ] 안은
+  Enter만 눌렀을 때 쓰이는 오늘 날짜이다. 저장 후 새 거래의 ID와 내용을 보여
+  준다.
+
+  $ budget add   (대화형)
+    Date (YYYY-MM-DD) [2026-12-23]: 2026-12-05
+    Type (income/expense): expense
+    Category (식비, 카페, 교통, 쇼핑, 주거, 문화, 월급, 부수입): 식비
+    Amount (KRW, positive integer): 12000
+    Memo (optional): 점심 김치찌개
+    Tags (optional, comma-separated): 점심,회사
+    Added transaction 58a6bcda…
+      2026-12-05 expense 식비 12,000 KRW memo='점심 김치찌개' tags=점심,회사
+
+  ▸ 12월 급여와 지출 몇 건, 그리고 지난달(11월) 거래 하나를 더 기록한다.
+
+  $ budget add   입력: 2026-12-01 / income / 월급 / 3200000 / 12월 급여 / salary
+    Added transaction c5bc48ad…
+      2026-12-01 income 월급 3,200,000 KRW memo='12월 급여' tags=salary
 ```
+
+```text
+  $ budget summary --month 2026-12 --top 3
+    ...
+    Budget         KRW
+    ---------  -------
+    Budget     300,000
+    Used       354,800
+    Remaining  -54,800
+    Budget usage: 118.3%
+    WARNING: expenses exceed the budget by 54,800 KRW.
+```
+
+## 더미 데이터 시연 (`scripts/demo_dummy.py`)
+
+```bash
+python3 scripts/demo_dummy.py --pause
+python3 scripts/demo_dummy.py --months 6 --seed 7   # 다른 기간·다른 데이터
+python3 scripts/demo_dummy.py --large 0             # 대용량 장면 생략
+```
+
+| 옵션 | 기본값 | 효과 |
+| --- | --- | --- |
+| `--months N` | 3 | 2026-12로 끝나는 N개월(1–24)의 더미 데이터 |
+| `--seed N` | 2026 | 난수 시드. 같은 시드는 항상 같은 데이터 |
+| `--large N` | 100000 | 대용량 장면의 행 수 (0이면 생략, 최대 100,000 = import 한도) |
+
+**생성 규칙**
+
+- 매달 고정 항목: 1일 월세 650,000원, 10일 OTT 구독 13,900원, 15일 휴대폰
+  요금 55,000원, 25일 급여 3,200,000원 (`고정비`·`salary` 태그), 50% 확률의
+  부수입
+- 매일 1–3건(주말 2–4건)의 일상 지출. 카테고리는 가중치(식비 30, 카페·교통 16,
+  쇼핑 7, 문화 5, 택시 4, 의료 2)로 고르고, 금액은 카테고리별 범위에서 100원
+  단위로 정한다
+- 주말 지출에는 `주말` 태그가 붙는다
+- 기본값(3개월, 시드 2026)은 210건이다
+
+| 장면 | 보여 주는 기능 |
+| --- | --- |
+| 1. 더미 데이터 생성 | 생성 CSV 앞부분, 월별·카테고리별 건수 |
+| 2. 카테고리 등록과 가져오기 | 12개 카테고리 등록, `import` 한 번으로 전체 반영, `list` |
+| 3. 월별 분석 | 매달 예산 1,500,000원 설정, 월별 수입·지출·잔액·사용률 비교 표, 초과한 달의 `summary` 전체 출력 |
+| 4. 검색 | 카테고리+키워드, 기간+카테고리, 기간+태그, 태그 전체 (긴 결과는 앞 6–8행만 보이고 나머지는 `… (N행 생략)`) |
+| 5. 내보내기와 형식 변환 | 한 달 `export`, 장부 전체 `convert`, 형식 간 요약 일치 |
+| 6. 대용량 장부 | 10년치 100,000건 `import`, `list`·`summary`·`search` 소요 시간 표 |
+
+월별 비교 표는 각 달의 `summary` 출력에서 값을 모아 시연 스크립트가 만든
+것이다. 프로그램 자체의 출력은 아래처럼 그대로 보인다.
+
+```text
+  $ budget summary --month <각 달>   × 3회 → 비교 표
+    월            수입       지출       잔액  예산 사용률  경고
+    -------  ---------  ---------  ---------  -----------  ----
+    2026-10  3,410,000  1,465,600  1,944,400        97.7%
+    2026-11  3,280,000  1,896,300  1,383,700       126.4%  초과
+    2026-12  3,200,000  1,408,700  1,791,300        93.9%
+```
+
+대용량 장면은 저장소가 파일을 제너레이터로 한 줄씩 읽는다는 점을 소요 시간으로
+보인다. 파일은 최신 거래가 앞에 오도록 정렬되어 있으므로, 최근 달의 요약과
+`list --limit`는 파일 앞부분만 읽고 멈춘다. 가장 오래된 달의 요약은 파일 끝까지
+읽어야 하므로 더 오래 걸린다. 아래 값은 개발 환경(macOS, Python 3.12) 기준이다.
+
+```text
+    명령                                    소요 시간
+    --------------------------------------  ---------
+    import --from large.csv                    2.61초
+    list --limit 5                             0.08초
+    summary --month 2026-12 --top 3            0.10초
+    summary --month 2017-01 --top 3            1.66초
+    search --q 심야 택시 --from 2026-12-01     0.09초
+```
+
+## 자동 테스트
+
+`tests/test_scripts.py`가 다음을 확인한다 (`scripts/check.py`에 포함).
+
+- 표의 UUID를 줄여도 열 정렬이 유지되는지, 생략 표시가 한 번만 나오는지
+- 한글 폭을 고려한 줄바꿈, 프롬프트 인식
+- 두 시연이 오류 없이 끝나는지 (`demo.py`는 JSONL·CSV 시작 모두)
+- 같은 시드의 더미 데이터 시연이 같은 월별 비교 표를 만드는지
+- 잘못된 옵션이 종료 코드 2로 거부되는지

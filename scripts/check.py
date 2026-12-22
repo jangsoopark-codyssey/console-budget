@@ -18,7 +18,9 @@ def check_sources() -> list[str]:
         for path in SRC.iterdir()
         if path.is_dir() or path.suffix == ".py"
     }
-    allowed = sys.stdlib_module_names | local_modules | {"tests"}
+    # Scripts may share helpers by importing sibling script modules.
+    scripts = {path.stem for path in (ROOT / "scripts").glob("*.py")}
+    allowed = sys.stdlib_module_names | local_modules | scripts | {"tests"}
     for folder in (SRC, ROOT / "tests", ROOT / "scripts"):
         for path in sorted(folder.rglob("*.py")):
             relative = path.relative_to(ROOT)

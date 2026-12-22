@@ -17,7 +17,11 @@ Consol-Budget/
 │   └── python-standard-library.md
 ├── database/                       # Runtime data, ignored by Git
 ├── scripts/
-│   └── check.py
+│   ├── check.py                    # Static checks + unittest gate
+│   ├── validation.py               # E2E validation with assertions
+│   ├── demo.py                     # Scenario demo for evaluators
+│   ├── demo_dummy.py               # Generated-data demo
+│   └── showcase.py                 # Shared demo presentation helpers
 ├── pyproject.toml                  # Packaging (package budget_app)
 ├── src/
 │   └── budget_app/

@@ -14,7 +14,8 @@ B2-1 미션 **"나만의 용돈 기입장 프로그램 만들기"** 의 구현�
 | 저장 | 거래·카테고리·예산을 각각 별도 파일로 영구 저장. JSONL과 CSV 두 저장 방식 지원, `convert`로 형식 간 변환 |
 | 기술 조건 | Python 3.10+, 표준 라이브러리만 사용, dataclass, 타입 힌트, `yield` 기반 스트리밍, 공통 관심사용 데코레이터, 모든 명령 `--help` |
 | 보너스 | 타임스탬프 백업, 월 반복 거래, 정렬 표 출력, 원자적 저장 |
-| 검증 | unittest 278개, 실제 CLI를 실행하는 데모 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
+| 검증 | unittest 286개, 실제 CLI를 실행하는 검증 스크립트 ([요구사항 매트릭스](docs/requirements-matrix.md)) |
+| 시연 | 평가자용 시나리오 시연과 더미 데이터 시연 스크립트 ([시연 안내](docs/demo.md)) |
 
 ## 목차
 
@@ -28,7 +29,7 @@ B2-1 미션 **"나만의 용돈 기입장 프로그램 만들기"** 의 구현�
 8. [에러 처리](#8-에러-처리)
 9. [타입 힌트를 이용한 입출력 계약](#9-타입-힌트를-이용한-입출력-계약)
 10. [대용량 파일 스트리밍 처리](#10-대용량-파일-스트리밍-처리)
-11. [검증과 데모](#11-검증과-데모)
+11. [검증과 시연](#11-검증과-시연)
 
 ---
 
@@ -232,7 +233,8 @@ src/budget_app/
 ├── decorators.py        # [CLI]    cli_errors 공통 오류 처리 데코레이터
 └── formatting.py        # [CLI]    표·요약 렌더링 (전각 문자 폭 정렬)
 tests/                   # unittest (두 저장 방식 공통 계약 테스트 포함)
-scripts/                 # check.py (검증 게이트), demo.py (시연)
+scripts/                 # check.py (검증 게이트), validation.py (E2E 검증),
+                         # demo.py·demo_dummy.py (시연), showcase.py (시연 공통)
 ```
 
 ### 계층별 책임
@@ -1299,32 +1301,41 @@ def prompt(label: str, parse: Callable[[str], T],
 
 ---
 
-## 11. 검증과 데모
+## 11. 검증과 시연
+
+스크립트는 목적에 따라 **검증**과 **시연**으로 나뉜다. 모두 실제 CLI를
+subprocess로 실행하며, 데이터는 새 임시 디렉토리에만 만든다.
+
+| 스크립트 | 목적 | 출력 |
+| --- | --- | --- |
+| `scripts/check.py` | 정적 검사 + 전체 단위 테스트 (286개) | unittest 결과 |
+| `scripts/validation.py` | 필수·보너스 기능의 E2E 검증 (231개 단언) | 단계별 명령·기대값·종료 코드·PASS/FAIL |
+| `scripts/demo.py` | 평가자용 시나리오 시연 (13개 장면) | 설명 한두 줄 + 명령 + 실제 출력 |
+| `scripts/demo_dummy.py` | 더미 데이터 시연 (월별 분석, 10만 건 대용량) | 설명 + 명령 + 출력 + 비교 표·소요 시간 |
 
 ```bash
-python3 scripts/check.py                    # 정적 검사 + 전체 테스트 (278개)
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+python3 scripts/check.py                    # 정적 검사 + 전체 테스트
+python3 scripts/validation.py               # E2E 검증 (JSONL + CSV + 상호 변환)
+python3 scripts/demo.py --pause             # 시나리오 시연, 장면마다 Enter
+python3 scripts/demo_dummy.py --pause       # 더미 데이터 시연, 장면마다 Enter
 ```
 
-데모 스크립트는 실제 CLI를 subprocess로 실행해 필수·보너스 기능 전체를 하나의
-시나리오로 시연한다. 데이터는 임시 디렉토리에만 생성하며, 검증이 하나라도
-실패하면 0이 아닌 종료 코드를 반환한다 ([docs/demo.md](docs/demo.md)).
+- 시연 스크립트는 단언 결과를 출력하지 않는다. 각 명령의 종료 코드만 조용히
+  확인하고, 예상과 다르면 마지막 요약에 표시한 뒤 종료 코드 1을 반환한다
+- 표의 UUID는 앞 8자리만 보인다 (`--full-ids`로 전체 표시). 색상은 터미널에서만
+  쓰며 `--no-color` 또는 `NO_COLOR`로 끈다
+- 사용법과 장면 구성: [시연 안내](docs/demo.md), 검증 단계 구성:
+  [검증 안내](docs/validation.md)
 
-```bash
-python3 scripts/demo.py                     # JSONL + CSV + 상호 변환 (기본값)
-python3 scripts/demo.py --format csv        # 한 저장 방식만
-python3 scripts/demo.py --pause             # 단계마다 Enter 입력 후 진행
-python3 scripts/demo.py --keep-data         # 생성된 데이터 보존, 위치 출력
-```
-
-테스트와 데모는 임시 디렉토리만 사용하며 `database/`의 실제 데이터를 변경하지
-않는다.
+테스트, 검증, 시연 모두 임시 디렉토리만 사용하며 `database/`의 실제 데이터를
+변경하지 않는다.
 
 ### 참고 문서
 
 - [데이터 저장 파일 형식](docs/data-formats.md)
 - [요구사항 매트릭스](docs/requirements-matrix.md)
-- [데모 안내](docs/demo.md)
+- [시연 안내](docs/demo.md)
+- [검증 안내](docs/validation.md)
 - [터미널 인수 테스트 보고서](docs/terminal-test-report.md)
 - [표준 라이브러리 참고](docs/python-standard-library.md)
 - 개발 규칙과 작업 기록: [agent guide index](agent/guides/README.md), `agent/handoff/`
